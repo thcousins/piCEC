@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.DS_Store
+# Local settings live outside the repo (/etc/picec.conf, /usr/local/etc/picec.conf);
+# never commit a copy.
+*.conf
+tokens.json

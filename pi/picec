@@ -1,0 +1,23 @@
+#!/bin/bash
+# piCEC command line (on the Pi): picec on | off | status | source | scan | log
+CONF=/etc/picec.conf
+PORT=8080; CEC_DEVICE=/dev/cec0
+# shellcheck disable=SC1090
+[ -f "$CONF" ] && source "$CONF"
+
+case "${1:-}" in
+  on|off|status|source)
+    curl -sS --max-time 20 "http://localhost:$PORT/$1" ;;
+  scan)
+    cec-ctl -d "$CEC_DEVICE" -s -S ;;
+  log)
+    journalctl -u picec -n "${2:-50}" --no-pager ;;
+  *)
+    echo "usage: picec on | off | status | source | scan | log [lines]"
+    echo "  on/off   switch the TV on (and to the computer's input) or to standby"
+    echo "  status   ask the TV whether it's on or in standby"
+    echo "  source   switch the TV to the computer's input"
+    echo "  scan     list devices on the HDMI-CEC bus, with their addresses"
+    echo "  log      show the service's recent log"
+    exit 2 ;;
+esac

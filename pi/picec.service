@@ -1,0 +1,14 @@
+[Unit]
+Description=piCEC - HTTP to HDMI-CEC bridge for a TV used as a monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/picec_server.py
+Restart=always
+RestartSec=5
+DynamicUser=yes
+SupplementaryGroups=video
+
+[Install]
+WantedBy=multi-user.target
