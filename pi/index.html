@@ -88,6 +88,7 @@
         <button class="primary" data-do="on">Turn on</button>
         <button data-do="off">Turn off</button>
         <button data-do="source">Switch to computer</button>
+        <button id="askBtn">Ask the TV</button>
       </div>
     </section>
 
@@ -168,27 +169,21 @@ function render() {
   const s = state;
   $("sub").textContent = `${s.hostname} · v${s.version}`;
 
-  // The TV's own CEC report, plus the last on/off piCEC sent. Some TVs keep
-  // reporting "on" during their quick-start standby, so after an "off" the
-  // command we sent is the better guide.
-  const p = s.tv.power, last = s.tv.last_command;
-  const reported = { "on": "on", "standby": "standby", "in transition standby to on": "turning on",
-                     "in transition on to standby": "turning off" }[p] || p;
-  const sent = last.command ? `${last.command === "on" ? "Turned on" : "Turned off"} ${ago(last.time)} via ${last.via}.` : "";
+  // What the Pi knows about the TV, from piCEC's own commands and from
+  // messages the TV sends by itself. The page never asks the TV directly.
+  const tv = s.tv;
   let title, dot, note;
-  if (!p) {
-    title = "No answer"; dot = "bad";
-    note = (sent ? sent + " " : "") + "The TV didn't answer. Check the Pi's HDMI cable and that CEC is on in the TV's settings.";
-  } else if (last.command === "off" && p !== "standby") {
-    title = "Off"; dot = "";
-    note = `${sent} The TV still reports "${reported}" - some TVs do this in quick-start standby.`;
-  } else if (last.command === "on" && p === "standby") {
-    title = "Standby"; dot = "warn";
-    note = `${sent} But the TV reports standby - it may not have responded.`;
+  if (!tv.power) {
+    title = "Unknown"; dot = "";
+    note = "Nothing heard from the TV yet. Use \u201cAsk the TV\u201d, or turn it on or off.";
   } else {
-    title = reported.charAt(0).toUpperCase() + reported.slice(1); dot = p === "on" ? "good" : "";
-    note = (sent ? sent + " " : "") + "Reported by the TV over HDMI-CEC.";
+    title = tv.power === "on" ? "On" : "Standby";
+    dot = tv.power === "on" ? "good" : "";
+    note = tv.how ? `${tv.how}, ${ago(tv.changed)}.` : `Since ${ago(tv.since)}.`;
+    if (tv.power === "on" && tv.input_label) note += ` Showing ${tv.input_label}.`;
   }
+  if (s.monitor !== "listening")
+    note += ` (Not listening to the TV: ${s.monitor}. Status only updates on piCEC's own commands.)`;
   $("tvPower").textContent = title;
   setDot("tvDot", dot);
   $("tvNote").textContent = note;
@@ -279,8 +274,21 @@ $("settings").addEventListener("submit", async ev => {
   } catch (e) { toast("Can't reach the Pi"); }
 });
 
+$("askBtn").addEventListener("click", async () => {
+  const b = $("askBtn"); b.disabled = true;
+  try {
+    const r = await (await fetch("/api/do/status", { method: "POST" })).json();
+    toast(r.ok ? `The TV says: ${r.detail.replace(/^.*pwr-state:\s*/, "").replace(/\s*\(.*$/, "")}` +
+                 " (some TVs say \u201con\u201d in quick-start standby)" : "No answer: " + r.detail);
+  } catch (e) { toast("Can't reach the Pi"); }
+  b.disabled = false; refresh();
+});
+
+// Only refresh while the page is visible. This only reads what the Pi already
+// knows - it never contacts the TV.
 refresh();
-setInterval(refresh, 10000);
+setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 10000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
 </script>
 </body>
 </html>

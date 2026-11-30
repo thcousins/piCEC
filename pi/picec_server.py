@@ -35,7 +35,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.3.2"
+VERSION = "1.4"
 CONF_FILE = Path("/etc/picec.conf")
 WEB_PAGE = Path("/usr/local/share/picec/index.html")
 DEFAULTS = {
@@ -83,10 +83,43 @@ CEC_READY = threading.Event()  # set once the Pi is registered on the CEC bus
 STARTED = time.time()
 EVENTS = deque(maxlen=40)                 # recent commands, for the web page
 LAST_SEEN = {"usb": None, "network": None}  # when the computer last called, per route
-# The last on/off piCEC sent. Shown alongside the TV's own report, because some
-# TVs (e.g. Hisense) keep reporting "on" over CEC in their quick-start standby.
-LAST_POWER = {"command": None, "time": None, "via": None}
-INFO = {"pi_phys_addr": None}
+INFO = {"pi_phys_addr": None, "monitor": "starting"}
+# What piCEC knows about the TV, kept up to date from piCEC's own commands and
+# from messages the TV sends by itself (see monitor_loop) - so nothing needs to
+# poll the TV. "reported" is the TV's own answer the last time it was asked;
+# some TVs (e.g. Hisense) answer "on" during quick-start standby, so a reported
+# "on" never overrides a known standby.
+TV = {"power": None, "input": None, "since": None, "how": None, "changed": None,
+      "reported": None, "reported_at": None}
+
+
+def hdmi_label(addr):
+    if not addr:
+        return "?"
+    m = re.fullmatch(r"([1-9a-f])\.0\.0\.0", addr)
+    name = f"HDMI {int(m.group(1), 16)}" if m else addr
+    if addr == source():
+        name += " (computer)"
+    elif addr == INFO["pi_phys_addr"]:
+        name += " (this Pi)"
+    return name
+
+
+def tv_event(power=None, input=None, how="", record=True):
+    """Update what we know about the TV; optionally add it to Recent activity."""
+    power_changed = bool(power and power != TV["power"])
+    input_changed = bool(input and input != TV["input"])
+    if power_changed:
+        TV["power"], TV["since"] = power, time.time()
+    if input_changed:
+        TV["input"] = input
+    if power_changed or input_changed:
+        TV["how"], TV["changed"] = how, time.time()
+        if record:
+            detail = how + (f", now showing {hdmi_label(input)}" if input_changed else "")
+            log.info("TV %s", detail)
+            EVENTS.appendleft({"time": time.time(), "command": "TV", "via": "tv",
+                               "ok": True, "detail": detail})
 
 
 def source():
@@ -196,8 +229,19 @@ def run(name, via, quiet=False):
     route = via.split()[0]
     if route in LAST_SEEN:
         LAST_SEEN[route] = {"time": time.time(), "from": via}
-    if ok and name in ("on", "off"):
-        LAST_POWER.update(command=name, time=time.time(), via=route)
+    if ok and name == "on":
+        tv_event(power="on", input=source() or None, how=f"Turned on by piCEC ({route})", record=False)
+    elif ok and name == "off":
+        tv_event(power="standby", how=f"Turned off by piCEC ({route})", record=False)
+    elif ok and name == "source":
+        tv_event(input=source(), how=f"Switched to the computer by piCEC ({route})", record=False)
+    elif ok and name == "status":
+        m = re.search(r"pwr-state:\s*(.+?)\s*\(", out)
+        if m:
+            TV["reported"], TV["reported_at"] = m.group(1), time.time()
+            if m.group(1) == "standby" or TV["power"] is None:
+                tv_event(power="on" if m.group(1) == "on" else "standby",
+                         how="Reported by the TV", record=False)
     if name != "ping" and not quiet:
         last = out.splitlines()[-1].strip() if out else ""
         log.info("%s via %s -> %s %s", name, via, "ok" if ok else f"error rc={rc}", last)
@@ -267,20 +311,20 @@ def usb_state():
 
 
 def state():
-    ok, out = run("status", "web", quiet=True)
-    m = re.search(r"pwr-state:\s*(.+?)\s*\(", out)
-    power = m.group(1) if ok and m else None
+    """Everything the web page shows. Doesn't contact the TV."""
     usb, usb_note = usb_state()
-    pi_addr = INFO["pi_phys_addr"]
+    tv = dict(TV)
+    tv["input_label"] = hdmi_label(TV["input"]) if TV["input"] else None
     return {
         "version": VERSION,
         "hostname": socket.gethostname(),
         "uptime": time.time() - STARTED,
         "now": time.time(),
-        "tv": {"power": power, "error": None if ok else out, "last_command": LAST_POWER},
+        "tv": tv,
+        "monitor": INFO["monitor"],
         "usb": {"state": usb, "note": usb_note},
         "last_seen": LAST_SEEN,
-        "hdmi": {"pi": pi_addr, "computer": source()},
+        "hdmi": {"pi": INFO["pi_phys_addr"], "computer": source()},
         "settings": {k: CONF[k] for k in EDITABLE},
         "events": list(EVENTS),
     }
@@ -394,6 +438,61 @@ def serial_loop(dev):
                     pass
 
 
+# --- Listening to the TV -------------------------------------------------------
+
+HEADER = re.compile(r"^(Received|Transmitted) (?:from|by) (.+?) to (.+?) \((\d+) to (\d+)\): (\w+)")
+PARAM = re.compile(r"^\s+([\w-]+): (\S+)")
+
+
+def handle_tv_message(msg, params):
+    """React to a message the TV sent by itself."""
+    if msg == "STANDBY":
+        tv_event(power="standby", how="Went to standby (TV remote or its own timer)")
+    elif msg == "USER_CONTROL_PRESSED" and params.get("ui-cmd") in ("power-on-function", "power"):
+        tv_event(power="on", how="Turned on with the TV's remote")
+    elif msg == "SET_STREAM_PATH" and "phys-addr" in params:
+        tv_event(power="on", input=params["phys-addr"], how="Input changed on the TV")
+    elif msg == "ROUTING_CHANGE" and "new-phys-addr" in params:
+        tv_event(power="on", input=params["new-phys-addr"], how="Input changed on the TV")
+    elif msg == "REPORT_POWER_STATUS" and params.get("pwr-state") == "standby":
+        tv_event(power="standby", how="Reported by the TV")
+
+
+def monitor_loop():
+    """Follow CEC traffic (like `cec-ctl --monitor`) and track the TV's state.
+    Needs CAP_NET_ADMIN (granted in picec.service)."""
+    while True:
+        cmd = ["stdbuf", "-oL", "cec-ctl", "-d", DEV, "-s", "--monitor"]
+        try:
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        except OSError as e:
+            INFO["monitor"] = f"unavailable ({e})"
+            log.warning("Can't listen to the TV: %s", e)
+            return
+        INFO["monitor"] = "listening"
+        log.info("Listening for messages from the TV")
+        current, params = None, {}
+        for line in p.stdout:
+            h = HEADER.match(line)
+            if h:
+                direction, src = h.group(1), int(h.group(4))
+                current, params = None, {}
+                if direction == "Received" and src == 0:  # from the TV
+                    current = h.group(6)
+                    if not line.rstrip().endswith(":"):  # no parameters follow
+                        handle_tv_message(current, {})
+                        current = None
+                continue
+            m = PARAM.match(line)
+            if m and current:
+                params[m.group(1)] = m.group(2)
+                handle_tv_message(current, params)
+        rc = p.wait()
+        INFO["monitor"] = f"stopped (exit {rc})"
+        log.warning("Listening to the TV stopped (exit %s) - restarting in 10s", rc)
+        time.sleep(10)
+
+
 def restore_source():
     """After a Pi restart, put the TV back on the computer's input if it's on."""
     time.sleep(5)
@@ -406,8 +505,11 @@ def start_cec():
     """CEC setup can take a while (or wait for the TV), so it runs in the
     background: the web page and API are available straight away."""
     setup()  # retries until the Pi is registered on the CEC bus
+    threading.Thread(target=monitor_loop, daemon=True).start()
     if source() and CONF["RESTORE_SOURCE_ON_START"] == "1":
         restore_source()
+    else:
+        run("status", "startup", quiet=True)  # learn the TV's state once
 
 
 if __name__ == "__main__":

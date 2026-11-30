@@ -12,6 +12,8 @@ DynamicUser=yes
 # picec-conf: write /etc/picec.conf when settings are changed on the web page
 # (not "picec": systemd uses that name for this service's own user)
 SupplementaryGroups=video dialout picec-conf
+# Listen to CEC messages the TV sends by itself (cec-ctl --monitor needs this)
+AmbientCapabilities=CAP_NET_ADMIN
 
 [Install]
 WantedBy=multi-user.target

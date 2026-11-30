@@ -2,6 +2,11 @@
 
 The Pi's version is shown at the top of its web page, and logged at start-up (`picec log | grep listening`).
 
+## 1.4
+- **Pi:** tracks the TV's state by listening, instead of asking. It follows piCEC's own commands plus messages the TV sends by itself: `STANDBY` when it goes off, the remote's power-on, and `SET_STREAM_PATH` / `ROUTING_CHANGE` when its input changes. A TV answering "on" never overrides a known standby.
+- **Pi web page:** no longer contacts the TV. It reads the Pi's state, and only refreshes while visible. Shows the TV's current input and what last changed it. TV events appear in Recent activity. New **Ask the TV** button for the TV's own answer.
+- **Pi service:** gets `CAP_NET_ADMIN`, so it can run `cec-ctl --monitor`.
+
 ## 1.3.2
 - **Pi web page:** the TV card shows the last on/off piCEC sent, as well as the TV's own CEC power report. Some TVs (e.g. Hisense) keep reporting "on" during quick-start standby, so after an "off" the page shows "Off", and notes what the TV reports.
 
