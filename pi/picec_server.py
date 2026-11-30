@@ -35,7 +35,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 CONF_FILE = Path("/etc/picec.conf")
 WEB_PAGE = Path("/usr/local/share/picec/index.html")
 DEFAULTS = {
@@ -83,6 +83,9 @@ CEC_READY = threading.Event()  # set once the Pi is registered on the CEC bus
 STARTED = time.time()
 EVENTS = deque(maxlen=40)                 # recent commands, for the web page
 LAST_SEEN = {"usb": None, "network": None}  # when the computer last called, per route
+# The last on/off piCEC sent. Shown alongside the TV's own report, because some
+# TVs (e.g. Hisense) keep reporting "on" over CEC in their quick-start standby.
+LAST_POWER = {"command": None, "time": None, "via": None}
 INFO = {"pi_phys_addr": None}
 
 
@@ -193,6 +196,8 @@ def run(name, via, quiet=False):
     route = via.split()[0]
     if route in LAST_SEEN:
         LAST_SEEN[route] = {"time": time.time(), "from": via}
+    if ok and name in ("on", "off"):
+        LAST_POWER.update(command=name, time=time.time(), via=route)
     if name != "ping" and not quiet:
         last = out.splitlines()[-1].strip() if out else ""
         log.info("%s via %s -> %s %s", name, via, "ok" if ok else f"error rc={rc}", last)
@@ -272,7 +277,7 @@ def state():
         "hostname": socket.gethostname(),
         "uptime": time.time() - STARTED,
         "now": time.time(),
-        "tv": {"power": power, "error": None if ok else out},
+        "tv": {"power": power, "error": None if ok else out, "last_command": LAST_POWER},
         "usb": {"state": usb, "note": usb_note},
         "last_seen": LAST_SEEN,
         "hdmi": {"pi": pi_addr, "computer": source()},

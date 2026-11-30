@@ -168,13 +168,30 @@ function render() {
   const s = state;
   $("sub").textContent = `${s.hostname} · v${s.version}`;
 
-  const p = s.tv.power;
-  const tvTitles = { "on": "On", "standby": "Standby", "in transition standby to on": "Turning on",
-                     "in transition on to standby": "Turning off" };
-  $("tvPower").textContent = p ? (tvTitles[p] || p) : "No answer";
-  setDot("tvDot", p === "on" ? "good" : p ? "" : "bad");
-  $("tvNote").textContent = p ? "Reported by the TV over HDMI-CEC." :
-    "The TV didn't answer. Check the Pi's HDMI cable and that CEC is on in the TV's settings.";
+  // The TV's own CEC report, plus the last on/off piCEC sent. Some TVs keep
+  // reporting "on" during their quick-start standby, so after an "off" the
+  // command we sent is the better guide.
+  const p = s.tv.power, last = s.tv.last_command;
+  const reported = { "on": "on", "standby": "standby", "in transition standby to on": "turning on",
+                     "in transition on to standby": "turning off" }[p] || p;
+  const sent = last.command ? `${last.command === "on" ? "Turned on" : "Turned off"} ${ago(last.time)} via ${last.via}.` : "";
+  let title, dot, note;
+  if (!p) {
+    title = "No answer"; dot = "bad";
+    note = (sent ? sent + " " : "") + "The TV didn't answer. Check the Pi's HDMI cable and that CEC is on in the TV's settings.";
+  } else if (last.command === "off" && p !== "standby") {
+    title = "Off"; dot = "";
+    note = `${sent} The TV still reports "${reported}" - some TVs do this in quick-start standby.`;
+  } else if (last.command === "on" && p === "standby") {
+    title = "Standby"; dot = "warn";
+    note = `${sent} But the TV reports standby - it may not have responded.`;
+  } else {
+    title = reported.charAt(0).toUpperCase() + reported.slice(1); dot = p === "on" ? "good" : "";
+    note = (sent ? sent + " " : "") + "Reported by the TV over HDMI-CEC.";
+  }
+  $("tvPower").textContent = title;
+  setDot("tvDot", dot);
+  $("tvNote").textContent = note;
 
   const u = s.usb.state;
   const usbTitles = { connected: "USB connected", unplugged: "USB not connected", waiting: "USB not ready",

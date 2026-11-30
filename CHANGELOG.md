@@ -2,6 +2,9 @@
 
 The Pi's version is shown at the top of its web page, and logged at start-up (`picec log | grep listening`).
 
+## 1.3.2
+- **Pi web page:** the TV card shows the last on/off piCEC sent, as well as the TV's own CEC power report. Some TVs (e.g. Hisense) keep reporting "on" during quick-start standby, so after an "off" the page shows "Off", and notes what the TV reports.
+
 ## 1.3.1
 - **Pi:** fixed the service failing to start (`status=217/USER`). 1.2 created a group named `picec`, which clashed with the user systemd creates for the service. The group is now `picec-conf`, and the installer removes the old one.
 - **Mac:** a stuck USB serial port can no longer stall the display watcher. Unsent data is discarded before closing, USB has a hard time limit, and the watcher stops any command that runs over 2 minutes.
