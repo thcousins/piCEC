@@ -1,0 +1,25 @@
+# Changelog
+
+The Pi's version is shown at the top of its web page, and logged at start-up (`picec log | grep listening`).
+
+## 1.3.1
+- **Pi:** fixed the service failing to start (`status=217/USER`). 1.2 created a group named `picec`, which clashed with the user systemd creates for the service. The group is now `picec-conf`, and the installer removes the old one.
+- **Mac:** a stuck USB serial port can no longer stall the display watcher. Unsent data is discarded before closing, USB has a hard time limit, and the watcher stops any command that runs over 2 minutes.
+
+## 1.3
+- **Pi:** the web page and API start immediately. CEC setup happens in the background, and commands wait for it, or explain why it isn't ready.
+- **Pi installer:** waits for the service to answer, instead of a fixed 3 seconds.
+
+## 1.2
+- **Pi:** web page at `http://<pi>:8080` with TV controls, connection status, HDMI scan, settings and recent activity.
+
+## 1.1
+- **USB connection.** The Pi runs as a USB serial gadget named `piCEC`. The Mac tries USB first, then the network.
+- **Mac:** sync at start. After a reboot, the Mac waits for the Pi, then sets the TV to match the display.
+- **Pi:** `hdmi_ignore_cec_init=1`, so the TV doesn't jump to the Pi's input when the Pi boots. The service also switches the TV back to the computer when it starts.
+- **Installers:** one-line install for both machines. Questions are asked before `sudo`, so they work with `curl | bash`.
+- Fixed USB gadget setup on current Raspberry Pi OS. The installer had mistaken the CM5's `dtoverlay=dwc2,dr_mode=host` line for its own.
+- Removed the Hisense VIDAA network add-on. piCEC only ever talks to the Pi, and the Pi talks to the TV over HDMI-CEC.
+
+## 1.0
+- First version. The Mac's display watcher (a root launch daemon) tells the Pi to switch the TV over HDMI-CEC, via HTTP.
