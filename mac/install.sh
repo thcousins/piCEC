@@ -3,7 +3,19 @@
 # Usually run via the one-line installer (see README). Re-run it to update.
 set -euo pipefail
 cd "$(dirname "$0")"
+ask() {  # ask "prompt" -> prints the answer (from the keyboard, not stdin,
+         # because stdin is the pipe when run via `curl | bash`)
+  local answer=""
+  { read -rp "$1" answer < /dev/tty; } 2>/dev/null || true
+  printf '%s' "$answer"
+}
+
 if [ "$EUID" -ne 0 ]; then
+  # Ask first, as the normal user - the keyboard may not be readable under sudo.
+  if [ ! -f /usr/local/etc/picec.conf ] && [ -z "${PICEC_PI_HOST:-}" ]; then
+    PICEC_PI_HOST=$(ask "Pi's address (hostname or IP) [tvpi.local]: ")
+    PICEC_PI_HOST=${PICEC_PI_HOST:-tvpi.local}
+  fi
   echo "==> Administrator password needed to install the system service"
   exec sudo PICEC_PI_HOST="${PICEC_PI_HOST:-}" bash "$0" "$@"
 fi
@@ -40,10 +52,7 @@ chmod 666 "$LOG"   # so `picec` run from Terminal can log too
 if [ ! -f "$CONF" ]; then
   echo
   host=${PICEC_PI_HOST:-}
-  if [ -z "$host" ]; then
-    # read from the keyboard, not stdin (stdin is the pipe when run via curl | bash)
-    { read -rp "Pi's address (hostname or IP) [tvpi.local]: " host < /dev/tty; } 2>/dev/null || true
-  fi
+  [ -n "$host" ] || host=$(ask "Pi's address (hostname or IP) [tvpi.local]: ")
   host=${host:-tvpi.local}
   cat > "$CONF" <<EOF
 # piCEC settings (Mac side). Changes take effect immediately.

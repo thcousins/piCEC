@@ -3,7 +3,37 @@
 # Usually run via the one-line installer (see README). Re-run it to update.
 set -euo pipefail
 cd "$(dirname "$0")"
+ask() {  # ask "prompt" -> prints the answer (from the keyboard, not stdin,
+         # because stdin is the pipe when run via `curl | bash`)
+  local answer=""
+  { read -rp "$1" answer < /dev/tty; } 2>/dev/null || true
+  printf '%s' "$answer"
+}
+
 if [ "$EUID" -ne 0 ]; then
+  # Ask the questions now, as the normal user: once under sudo, the keyboard
+  # often isn't readable when the installer is piped from curl.
+  if [ ! -f /etc/picec.conf ] && [ -z "${PICEC_HDMI_PORT:-}" ]; then
+    echo "First-time setup."
+    if [ -e /dev/cec0 ]; then
+      cec-ctl -d /dev/cec0 --playback >/dev/null 2>&1 || true
+      pi_addr=$(cec-ctl -d /dev/cec0 2>/dev/null | awk -F': ' '/Physical Address/ {print $2; exit}' || true)
+      [ -n "${pi_addr:-}" ] && echo "This Pi is on HDMI ${pi_addr%%.*} (CEC address $pi_addr)."
+    fi
+    PICEC_HDMI_PORT=$(ask "Which HDMI input is the computer plugged into? [1] ")
+    PICEC_HDMI_PORT=${PICEC_HDMI_PORT:-1}
+  fi
+  if [ ! -f /etc/modules-load.d/picec-usb.conf ] && [ -z "${PICEC_USB:-}" ]; then
+    model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo "unknown")
+    case "$model" in *Zero*) default=y; hint="[Y/n]" ;; *) default=n; hint="[y/N]" ;; esac
+    echo
+    echo "This is a $model."
+    echo "piCEC can also talk to the computer over a USB cable (and the computer"
+    echo "can power the Pi through it). The network is still used as a backup."
+    PICEC_USB=$(ask "Enable the USB connection? $hint ")
+    PICEC_USB=${PICEC_USB:-$default}
+  fi
+  echo
   exec sudo PICEC_HDMI_PORT="${PICEC_HDMI_PORT:-}" PICEC_USB="${PICEC_USB:-}" bash "$0" "$@"
 fi
 
@@ -31,20 +61,10 @@ install -m 755 picec /usr/local/bin/picec
 install -m 644 picec.service /etc/systemd/system/picec.service
 
 if [ ! -f "$CONF" ]; then
-  echo
-  echo "First-time setup."
-  # Show which port the Pi itself is on, to help avoid choosing it
-  if [ -e /dev/cec0 ]; then
-    cec-ctl -d /dev/cec0 --playback >/dev/null 2>&1 || true
-    pi_addr=$(cec-ctl -d /dev/cec0 2>/dev/null | awk -F': ' '/Physical Address/ {print $2; exit}')
-    [ -n "${pi_addr:-}" ] && echo "This Pi is on HDMI ${pi_addr%%.*} (CEC address $pi_addr)."
-  fi
   port=${PICEC_HDMI_PORT:-}
-  if [ -z "$port" ]; then
-    # read from the keyboard, not stdin (stdin is the pipe when run via curl | bash)
-    { read -rp "Which HDMI input is the computer plugged into? [1] " port < /dev/tty; } 2>/dev/null || true
-  fi
+  [ -n "$port" ] || port=$(ask "Which HDMI input is the computer plugged into? [1] ")
   port=${port:-1}
+  echo "Computer's HDMI input: $port"
   cat > "$CONF" <<EOF
 # piCEC settings (Pi side). Restart after editing: sudo systemctl restart picec
 PORT=8080
@@ -74,14 +94,7 @@ if [ ! -f /etc/modules-load.d/picec-usb.conf ]; then
   model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo "unknown")
   case "$model" in *Zero*) default=y ;; *) default=n ;; esac
   usb=${PICEC_USB:-}
-  if [ -z "$usb" ]; then
-    echo
-    echo "This is a $model."
-    echo "piCEC can also talk to the computer over a USB cable (and the computer"
-    echo "can power the Pi through it). The network is still used as a backup."
-    if [ "$default" = y ]; then hint="[Y/n]"; else hint="[y/N]"; fi
-    { read -rp "Enable the USB connection? $hint " usb < /dev/tty; } 2>/dev/null || true
-  fi
+  [ -n "$usb" ] || usb=$(ask "Enable the USB connection to the computer? [${default}] ")
   usb=${usb:-$default}
   case "$usb" in
     [Yy]*)
