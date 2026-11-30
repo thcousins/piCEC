@@ -93,6 +93,18 @@ To watch it working: `tail -f /Library/Logs/piCEC.log`
 
 > **Why not a .pkg installer?** A macOS installer package that opens without security warnings needs a paid Apple Developer ID to sign it. Files downloaded with `curl` in Terminal aren't flagged by Gatekeeper, so the one-line command installs cleanly with no warnings.
 
+## Web page
+
+The Pi serves a page at **`http://tvpi.local:8080`** (use your Pi's hostname). Open it from any device on your network.
+
+- **TV:** whether it's on or in standby, plus buttons to turn it on, off, or switch it to the computer.
+- **Connection to the computer:** whether the USB cable is connected, and when the computer last sent a command over USB or the network.
+- **HDMI:** which inputs the computer and the Pi are on, and a scan of every device on the HDMI-CEC bus.
+- **Settings:** the computer's HDMI input, the delay before switching input, the name shown on the TV, and whether to switch back to the computer when the Pi restarts. Changes apply immediately and are saved to `/etc/picec.conf`.
+- **Recent activity:** the latest commands and whether they worked.
+
+The page has no login: anyone on your network can use it. To turn it off, set `WEB_UI=0` in `/etc/picec.conf` and restart the service. The computer's plain-text API keeps working either way.
+
 ## Commands
 
 **Mac:** `picec on | off | status | source`
@@ -106,7 +118,7 @@ To watch it working: `tail -f /Library/Logs/piCEC.log`
 
 ## Settings
 
-**Pi: `/etc/picec.conf`.** Restart after editing with `sudo systemctl restart picec`.
+**Pi: `/etc/picec.conf`.** Most of these can be changed on the web page. If you edit the file directly, restart afterwards with `sudo systemctl restart picec`.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -116,6 +128,7 @@ To watch it working: `tail -f /Library/Logs/piCEC.log`
 | `CEC_DEVICE` | `/dev/cec0` | CEC device. |
 | `OSD_NAME` | `piCEC` | Name the TV may show for the Pi. |
 | `USB_SERIAL` | `/dev/ttyGS0` | The USB connection to the computer. Empty means network only. |
+| `WEB_UI` | `1` | Serve the web page. `0` to turn it off. |
 | `RESTORE_SOURCE_ON_START` | `1` | When the Pi (re)starts and the TV is on, switch the TV back to the computer, in case it jumped to the Pi's input. `0` to disable. |
 
 **Mac: `/usr/local/etc/picec.conf`.** Changes apply immediately.

@@ -62,6 +62,7 @@ fi
 echo "==> Installing files"
 install -m 755 picec_server.py /usr/local/bin/picec_server.py
 install -m 755 picec /usr/local/bin/picec
+install -D -m 644 index.html /usr/local/share/picec/index.html
 install -m 644 picec.service /etc/systemd/system/picec.service
 
 if [ ! -f "$CONF" ]; then
@@ -86,6 +87,12 @@ USB_SERIAL=/dev/ttyGS0
 EOF
   echo "Saved $CONF"
 fi
+
+# The service runs as an unprivileged user; the "picec" group lets it save
+# settings changed on the web page.
+getent group picec >/dev/null || groupadd --system picec
+chgrp picec "$CONF"
+chmod 664 "$CONF"
 
 # --- USB connection to the computer (USB gadget mode) ---
 # The Pi appears to the computer as a USB serial device called "piCEC". The
@@ -143,7 +150,7 @@ curl -sS --max-time 15 "http://localhost:${PORT:-8080}/status" || \
   echo "(no answer yet - check: picec log)"
 echo
 echo "Done. Try:  picec off   then   picec on"
-echo "The Mac can now reach this Pi at:  http://$(hostname).local:${PORT:-8080}"
+echo "Web page (controls, status, settings):  http://$(hostname).local:${PORT:-8080}"
 if [ "$NEED_REBOOT" = 1 ]; then
   echo
   echo "Boot settings changed - reboot to apply them:  sudo reboot"

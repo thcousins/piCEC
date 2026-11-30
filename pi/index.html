@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>piCEC</title>
+<style>
+  :root {
+    --bg: #f4f4f1; --card: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e4e3de;
+    --accent: #2f6f4f; --accent-text: #ffffff; --warn: #a8551b; --bad: #b3261e; --good: #2f6f4f;
+    --pill-good: #e3f0e8; --pill-warn: #f8eadf; --pill-bad: #f9e1df; --pill-idle: #ecebe6;
+    --radius: 14px;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151614; --card: #1f201e; --text: #ecebe6; --muted: #9b9a94; --line: #30312e;
+      --accent: #6fb58d; --accent-text: #0f1a14; --warn: #e0a06b; --bad: #f08a80; --good: #7cc69b;
+      --pill-good: #1f3327; --pill-warn: #3a2a1d; --pill-bad: #3d2220; --pill-idle: #2b2c29;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  h1 { font-size: 26px; letter-spacing: -0.02em; margin: 0; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); font-size: 13px; text-align: right; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 620px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+  .wide { grid-column: 1 / -1; }
+  h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 12px; }
+  .big { font-size: 22px; font-weight: 650; margin: 2px 0 4px; display: flex; align-items: center; gap: 10px; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.good { background: var(--good); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+  .note { color: var(--muted); font-size: 13.5px; margin: 0; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  button {
+    font: inherit; font-weight: 600; border-radius: 10px; padding: 9px 14px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  button:disabled { opacity: .55; cursor: progress; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 14px; }
+  dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+  label { display: block; font-weight: 600; font-size: 14px; margin: 14px 0 4px; }
+  label:first-of-type { margin-top: 0; }
+  .hint { color: var(--muted); font-size: 13px; font-weight: 400; margin-top: 2px; }
+  select, input[type=text], input[type=number] {
+    font: inherit; width: 100%; max-width: 320px; padding: 8px 10px; border-radius: 9px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  }
+  .check { display: flex; gap: 8px; align-items: flex-start; font-weight: 600; font-size: 14px; margin-top: 14px; }
+  .check input { margin-top: 4px; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 10px; font-size: 12.5px;
+        overflow-x: auto; white-space: pre-wrap; margin: 12px 0 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  td { padding: 6px 4px; border-top: 1px solid var(--line); vertical-align: top; }
+  tr:first-child td { border-top: 0; }
+  td.t { color: var(--muted); white-space: nowrap; width: 1%; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; background: var(--pill-idle); }
+  .pill.good { background: var(--pill-good); color: var(--good); }
+  .pill.bad { background: var(--pill-bad); color: var(--bad); }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
+           padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: calc(100% - 32px); }
+  #toast.show { opacity: 1; }
+  .empty { color: var(--muted); font-size: 13.5px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>pi<span>CEC</span></h1>
+    <div class="sub" id="sub">Connecting…</div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2>TV</h2>
+      <div class="big"><span class="dot" id="tvDot"></span><span id="tvPower">…</span></div>
+      <p class="note" id="tvNote">Asking the TV…</p>
+      <div class="buttons">
+        <button class="primary" data-do="on">Turn on</button>
+        <button data-do="off">Turn off</button>
+        <button data-do="source">Switch to computer</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Connection to the computer</h2>
+      <div class="big"><span class="dot" id="usbDot"></span><span id="usbTitle">…</span></div>
+      <p class="note" id="usbNote"></p>
+      <dl style="margin-top:12px">
+        <dt>Last via USB</dt><dd id="lastUsb">never</dd>
+        <dt>Last via network</dt><dd id="lastNet">never</dd>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>HDMI</h2>
+      <dl>
+        <dt>Computer</dt><dd id="hdmiComputer">…</dd>
+        <dt>This Pi</dt><dd id="hdmiPi">…</dd>
+      </dl>
+      <div class="buttons"><button id="scanBtn">Scan HDMI devices</button></div>
+      <pre id="scanOut" hidden></pre>
+    </section>
+
+    <section class="card">
+      <h2>Settings</h2>
+      <form id="settings">
+        <label for="src">Computer's HDMI input</label>
+        <select id="src"></select>
+        <input type="text" id="srcCustom" placeholder="e.g. 1.1.0.0" hidden style="margin-top:6px">
+        <div class="hint">The TV is switched to this input after turning on.</div>
+
+        <label for="delay">Delay before switching input</label>
+        <input type="number" id="delay" min="0" max="30" step="0.5" style="max-width:120px"> <span class="hint">seconds</span>
+
+        <label for="name">Name shown on the TV</label>
+        <input type="text" id="name" maxlength="14">
+
+        <div class="check"><input type="checkbox" id="restore">
+          <label for="restore" style="margin:0">Switch the TV back to the computer when the Pi restarts
+            <div class="hint">Only if the TV is on at the time.</div></label></div>
+
+        <div class="buttons"><button class="primary" type="submit">Save settings</button></div>
+      </form>
+    </section>
+
+    <section class="card wide">
+      <h2>Recent activity</h2>
+      <table id="events"></table>
+    </section>
+  </div>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null, settingsLoaded = false;
+
+function ago(t) {
+  if (!t) return "never";
+  const s = Math.max(0, state.now - t);
+  if (s < 60) return Math.round(s) + "s ago";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " days ago";
+}
+function hdmiName(addr) {
+  if (!addr) return "not set";
+  const m = /^([1-9a-f])\.0\.0\.0$/.exec(addr);
+  return m ? `HDMI ${parseInt(m[1], 16)} (${addr})` : addr;
+}
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
+}
+function setDot(id, cls) { $(id).className = "dot " + (cls || ""); }
+
+function render() {
+  const s = state;
+  $("sub").textContent = `${s.hostname} · v${s.version}`;
+
+  const p = s.tv.power;
+  const tvTitles = { "on": "On", "standby": "Standby", "in transition standby to on": "Turning on",
+                     "in transition on to standby": "Turning off" };
+  $("tvPower").textContent = p ? (tvTitles[p] || p) : "No answer";
+  setDot("tvDot", p === "on" ? "good" : p ? "" : "bad");
+  $("tvNote").textContent = p ? "Reported by the TV over HDMI-CEC." :
+    "The TV didn't answer. Check the Pi's HDMI cable and that CEC is on in the TV's settings.";
+
+  const u = s.usb.state;
+  const usbTitles = { connected: "USB connected", unplugged: "USB not connected", waiting: "USB not ready",
+                      off: "USB off", disabled: "Network only" };
+  $("usbTitle").textContent = usbTitles[u] || u;
+  setDot("usbDot", u === "connected" ? "good" : u === "disabled" ? "" : "warn");
+  $("usbNote").textContent = s.usb.note;
+  $("lastUsb").textContent = ago(s.last_seen.usb && s.last_seen.usb.time);
+  const net = s.last_seen.network;
+  $("lastNet").textContent = net ? `${ago(net.time)} · ${net.from.replace(/^network \(|\)$/g, "")}` : "never";
+
+  $("hdmiComputer").textContent = hdmiName(s.hdmi.computer);
+  $("hdmiPi").textContent = hdmiName(s.hdmi.pi);
+
+  if (!settingsLoaded) { loadSettings(); settingsLoaded = true; }
+
+  const rows = s.events.map(e => {
+    const d = new Date(e.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const via = e.via.replace(/ \(.*\)$/, "");
+    return `<tr><td class="t">${d}</td><td><strong>${e.command}</strong> <span class="pill ${e.ok ? "good" : "bad"}">${e.ok ? "ok" : "failed"}</span></td>
+            <td class="t">${via}</td><td>${escapeHtml(e.detail || "")}</td></tr>`;
+  });
+  $("events").innerHTML = rows.length ? rows.join("") : `<tr><td class="empty">Nothing yet since the Pi started.</td></tr>`;
+}
+function escapeHtml(t) { return t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function loadSettings() {
+  const st = state.settings, pi = state.hdmi.pi;
+  const sel = $("src"); sel.innerHTML = "";
+  for (let i = 1; i <= 4; i++) {
+    const addr = `${i}.0.0.0`;
+    const o = new Option(`HDMI ${i}` + (addr === pi ? " (this Pi)" : ""), addr);
+    sel.add(o);
+  }
+  sel.add(new Option("Other address…", "custom"));
+  sel.add(new Option("Don't switch inputs", ""));
+  const known = [...sel.options].some(o => o.value === st.SOURCE_PHYS_ADDR);
+  sel.value = known ? st.SOURCE_PHYS_ADDR : "custom";
+  $("srcCustom").value = known ? "" : st.SOURCE_PHYS_ADDR;
+  $("srcCustom").hidden = known;
+  $("delay").value = st.SWITCH_DELAY;
+  $("name").value = st.OSD_NAME;
+  $("restore").checked = st.RESTORE_SOURCE_ON_START === "1";
+}
+$("src").addEventListener("change", () => { $("srcCustom").hidden = $("src").value !== "custom"; });
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    state = await r.json(); render();
+  } catch (e) { $("sub").textContent = "Can't reach the Pi"; }
+}
+
+document.querySelectorAll("[data-do]").forEach(b => b.addEventListener("click", async () => {
+  const all = document.querySelectorAll("[data-do]"); all.forEach(x => x.disabled = true);
+  toast(b.textContent + "…");
+  try {
+    const r = await (await fetch("/api/do/" + b.dataset.do, { method: "POST" })).json();
+    toast(r.ok ? b.textContent + ": done" : "Failed: " + r.detail);
+  } catch (e) { toast("Can't reach the Pi"); }
+  all.forEach(x => x.disabled = false);
+  setTimeout(refresh, 1500);
+}));
+
+$("scanBtn").addEventListener("click", async () => {
+  const b = $("scanBtn"), out = $("scanOut");
+  b.disabled = true; b.textContent = "Scanning (takes a few seconds)…";
+  try {
+    const r = await (await fetch("/api/scan", { method: "POST" })).json();
+    out.textContent = (r.detail || "(nothing found)").replace(/\t/g, "  ").replace(/^  /gm, ""); out.hidden = false;
+  } catch (e) { toast("Can't reach the Pi"); }
+  b.disabled = false; b.textContent = "Scan HDMI devices";
+});
+
+$("settings").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const src = $("src").value === "custom" ? $("srcCustom").value.trim() : $("src").value;
+  const body = { SOURCE_PHYS_ADDR: src, SWITCH_DELAY: $("delay").value, OSD_NAME: $("name").value.trim(),
+                 RESTORE_SOURCE_ON_START: $("restore").checked ? "1" : "0" };
+  try {
+    const r = await (await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                     body: JSON.stringify(body) })).json();
+    toast(r.ok ? "Settings saved" : "Not saved: " + r.detail);
+    if (r.ok) { settingsLoaded = false; refresh(); }
+  } catch (e) { toast("Can't reach the Pi"); }
+});
+
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>
