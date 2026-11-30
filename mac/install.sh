@@ -65,10 +65,6 @@ if [ ! -f "$CONF" ]; then
 USB=auto
 PI_URL="http://${host}:8080"
 LOG="$LOG"
-# Optional commands to run if the Pi can't be reached (leave empty to disable).
-# extras/hisense-vidaa/install.sh fills these in for Hisense VIDAA TVs.
-FALLBACK_ON=""
-FALLBACK_OFF=""
 EOF
   echo "Saved $CONF"
 fi

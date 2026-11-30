@@ -4,7 +4,6 @@
 #   curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash
 #
 # Options (add after "bash -s --"):
-#   --hisense     Mac only: also install the Hisense VIDAA network fallback
 #   --uninstall   remove piCEC (settings files are kept)
 #
 # Re-run the same command at any time to update to the latest version.
@@ -15,11 +14,9 @@ set -euo pipefail
 
 REPO="thcousins/piCEC"
 BRANCH="${PICEC_BRANCH:-main}"
-HISENSE=0
 UNINSTALL=0
 for arg in "$@"; do
   case "$arg" in
-    --hisense) HISENSE=1 ;;
     --uninstall) UNINSTALL=1 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
@@ -44,11 +41,3 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 bash "$tmp/$SIDE/install.sh"
-
-if [ "$HISENSE" = 1 ]; then
-  if [ "$SIDE" = mac ]; then
-    bash "$tmp/extras/hisense-vidaa/install.sh"
-  else
-    echo "(--hisense only applies on the Mac; ignored)"
-  fi
-fi

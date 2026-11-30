@@ -124,28 +124,6 @@ To watch it working: `tail -f /Library/Logs/piCEC.log`
 |---|---|
 | `USB` | `auto` (default): use USB if the Pi is plugged into this Mac, otherwise the network. `off`: network only. |
 | `PI_URL` | The Pi's network address, e.g. `http://tvpi.local:8080`. A fixed IP is more robust than `.local`. |
-| `FALLBACK_ON` / `FALLBACK_OFF` | Optional commands to run if the Pi can't be reached. |
-
-## Optional: Hisense VIDAA network fallback
-
-Hisense VIDAA TVs can also be controlled over the network, using the protocol the Hisense phone app uses. `extras/hisense-vidaa` uses that as a backup if the Pi is unreachable. Install it with the Mac install, or add it later, by running this on the Mac:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash -s -- --hisense
-```
-
-It installs [vidaa-control](https://github.com/tombabolewski/vidaa-control), asks for the TV's IP and MAC address (TV: Settings → Network → Network Information), and sets `FALLBACK_ON`/`FALLBACK_OFF`. Then, with the TV on, check the login style and pair:
-
-```bash
-PY="$HOME/Library/Application Support/pipx/venvs/vidaa-control/bin/python"
-"$PY" /usr/local/lib/picec/vidaa/tv_probe.py   # set VIDAA_AUTH to the ACCEPTED style
-"$PY" /usr/local/lib/picec/vidaa/tv_pair.py    # enter the PIN shown on the TV
-```
-
-Notes:
-- The TV's power key is a toggle, so these scripts read the TV's state first and only press it when needed.
-- vidaa-control guesses the login style from the firmware version, and got it wrong for the 43A6BG (protocol 3280 needs `MODERN`). That's why the scripts set it explicitly.
-- The saved login renews itself on use. Re-pair if it expires after a long time unused.
 
 ## Troubleshooting
 
