@@ -94,24 +94,40 @@ fi
 NEED_REBOOT=0
 CONFIG_TXT=/boot/firmware/config.txt
 [ -f "$CONFIG_TXT" ] || CONFIG_TXT=/boot/config.txt
-if [ ! -f /etc/modules-load.d/picec-usb.conf ]; then
+
+add_boot_line() {  # add_boot_line "line" "why" - add to config.txt under [all] if missing
+  if ! grep -qxF "$1" "$CONFIG_TXT"; then
+    printf '\n[all]\n# piCEC: %s\n%s\n' "$2" "$1" >> "$CONFIG_TXT"
+    NEED_REBOOT=1
+  fi
+}
+
+# Stop the Pi's firmware announcing itself over CEC at boot (which makes the TV
+# switch to the Pi's input whenever the Pi restarts).
+add_boot_line "hdmi_ignore_cec_init=1" "don't switch the TV to the Pi at boot"
+
+if [ -f /etc/modules-load.d/picec-usb.conf ]; then
+  usb=y   # already enabled - make sure it's complete (repairs older installs)
+else
   model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo "unknown")
   case "$model" in *Zero*) default=y ;; *) default=n ;; esac
   usb=${PICEC_USB:-}
   [ -n "$usb" ] || usb=$(ask "Enable the USB connection to the computer? [${default}] ")
   usb=${usb:-$default}
-  case "$usb" in
-    [Yy]*)
-      echo "==> Enabling USB gadget mode"
-      if ! grep -q '^dtoverlay=dwc2' "$CONFIG_TXT"; then
-        printf '\n[all]\n# piCEC: USB gadget mode\ndtoverlay=dwc2,dr_mode=peripheral\n' >> "$CONFIG_TXT"
-      fi
-      printf 'dwc2\ng_serial\n' > /etc/modules-load.d/picec-usb.conf
-      echo 'options g_serial iProduct=piCEC iManufacturer=piCEC' > /etc/modprobe.d/picec-usb.conf
-      NEED_REBOOT=1 ;;
-    *) echo "USB connection not enabled (network only). Re-run the installer to change this." ;;
-  esac
 fi
+case "$usb" in
+  [Yy]*)
+    echo "==> USB gadget mode"
+    # Match our exact line: Raspberry Pi OS ships "dtoverlay=dwc2,dr_mode=host"
+    # for the CM5, which must not be mistaken for this.
+    add_boot_line "dtoverlay=dwc2,dr_mode=peripheral" "USB gadget mode"
+    if [ ! -f /etc/modules-load.d/picec-usb.conf ]; then
+      printf 'dwc2\ng_serial\n' > /etc/modules-load.d/picec-usb.conf
+      NEED_REBOOT=1
+    fi
+    echo 'options g_serial iProduct=piCEC iManufacturer=piCEC' > /etc/modprobe.d/picec-usb.conf ;;
+  *) echo "USB connection not enabled (network only). Re-run the installer to change this." ;;
+esac
 
 echo "==> Starting service"
 systemctl daemon-reload
@@ -130,7 +146,9 @@ echo "Done. Try:  picec off   then   picec on"
 echo "The Mac can now reach this Pi at:  http://$(hostname).local:${PORT:-8080}"
 if [ "$NEED_REBOOT" = 1 ]; then
   echo
-  echo "USB: reboot to finish enabling it:  sudo reboot"
-  echo "Then connect the Pi's USB data port (on a Pi Zero: the one marked USB,"
-  echo "not PWR) to the computer with a data-capable cable. It also powers the Pi."
+  echo "Boot settings changed - reboot to apply them:  sudo reboot"
+  case "$usb" in [Yy]*)
+    echo "Then connect the Pi's USB data port (on a Pi Zero: the one marked USB,"
+    echo "not PWR) to the computer with a data-capable cable. It also powers the Pi." ;;
+  esac
 fi

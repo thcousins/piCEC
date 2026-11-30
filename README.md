@@ -116,6 +116,7 @@ To watch it working: `tail -f /Library/Logs/piCEC.log`
 | `CEC_DEVICE` | `/dev/cec0` | CEC device. |
 | `OSD_NAME` | `piCEC` | Name the TV may show for the Pi. |
 | `USB_SERIAL` | `/dev/ttyGS0` | The USB connection to the computer. Empty means network only. |
+| `RESTORE_SOURCE_ON_START` | `1` | When the Pi (re)starts and the TV is on, switch the TV back to the computer, in case it jumped to the Pi's input. `0` to disable. |
 
 **Mac: `/usr/local/etc/picec.conf`.** Changes apply immediately.
 
@@ -157,6 +158,8 @@ Notes:
 | `WATCH` lines, then "Pi unreachable" | Check `PI_URL`. `curl http://tvpi.local:8080/status` from Terminal should answer. |
 | TV doesn't come on after a long time off | Give the Pi a fixed IP, and use it in `PI_URL`. Or use USB, which doesn't depend on the network. |
 | `picec status` says "via network" though the Pi is plugged in by USB | On the Pi, `picec usb` should say it's on. If not, re-run the installer, answer yes to USB, and reboot. Check the cable is in the Pi's **USB** port (not PWR) and carries data: charge-only cables are common. On the Mac, `ioreg -r -n piCEC` should list the device. |
+| The Pi log says `g_serial: couldn't find an available UDC` | The boot setting for USB device mode is missing. Re-run the installer (it adds `dtoverlay=dwc2,dr_mode=peripheral` under `[all]` in `/boot/firmware/config.txt`) and reboot. `ls /sys/class/udc` should then list a device. |
+| The TV switches to the Pi's input when the Pi restarts | The installer adds `hdmi_ignore_cec_init=1` to the boot config to stop the Pi announcing itself at boot (reboot to apply), and the service switches the TV back to the computer when it starts. |
 | The Pi was already in USB gadget mode for something else | piCEC adds `dtoverlay=dwc2` and loads `g_serial`. If another gadget (e.g. `g_ether` in `cmdline.txt`) is configured, remove it first, or answer no to USB. |
 
 ### Why the Mac side works this way

@@ -36,6 +36,9 @@ DEFAULTS = {
     "SOURCE_PHYS_ADDR": "1.0.0.0",  # the computer's HDMI port; empty to disable
     "SWITCH_DELAY": "3",            # seconds between power-on and input switch
     "USB_SERIAL": "/dev/ttyGS0",    # USB gadget serial port; empty to disable
+    "RESTORE_SOURCE_ON_START": "1", # if the TV is on when piCEC starts, switch it
+                                    # back to the computer (the TV may have jumped
+                                    # to the Pi's input while it booted)
 }
 
 
@@ -216,8 +219,18 @@ def serial_loop(dev):
                     pass
 
 
+def restore_source():
+    """After a Pi restart, put the TV back on the computer's input if it's on."""
+    time.sleep(5)
+    ok, out = run("status", "startup")
+    if ok and "pwr-state: on" in out:
+        run("source", "startup")
+
+
 if __name__ == "__main__":
     setup()
+    if SOURCE and CONF["RESTORE_SOURCE_ON_START"] == "1":
+        threading.Thread(target=restore_source, daemon=True).start()
     if CONF["USB_SERIAL"]:
         threading.Thread(target=serial_loop, args=(CONF["USB_SERIAL"],), daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(CONF["PORT"])), Handler).serve_forever()
