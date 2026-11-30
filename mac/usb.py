@@ -23,14 +23,28 @@ PRODUCT = "piCEC"
 
 
 def find_port():
-    """Return the /dev/cu.* path of the piCEC USB device, or None."""
+    """Return the /dev/cu.* path of the piCEC USB device, or None.
+
+    Walks the USB device tree from `ioreg` and returns the serial port
+    (IOCalloutDevice) that sits under the USB device named "piCEC". In the
+    tree, a serial port is listed after the USB device it belongs to, so the
+    nearest USB device line above it is its owner.
+    """
     try:
-        out = subprocess.run(["/usr/sbin/ioreg", "-r", "-n", PRODUCT, "-l", "-w0"],
+        out = subprocess.run(["/usr/sbin/ioreg", "-r", "-c", "IOUSBHostDevice", "-l", "-w0"],
                              capture_output=True, text=True, timeout=5).stdout
     except Exception:
         return None
-    m = re.search(r'"IOCalloutDevice" = "([^"]+)"', out)
-    return m.group(1) if m else None
+    device = None
+    for line in out.splitlines():
+        m = re.search(r"-o (.+?)@[0-9A-Fa-f]+\s+<class IOUSB(?:Host)?Device\b", line)
+        if m:
+            device = m.group(1).strip()
+            continue
+        m = re.search(r'"IOCalloutDevice" = "([^"]+)"', line)
+        if m and device == PRODUCT:
+            return m.group(1)
+    return None
 
 
 def main():
