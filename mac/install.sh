@@ -3,10 +3,14 @@
 # Usually run via the one-line installer (see README). Re-run it to update.
 set -euo pipefail
 cd "$(dirname "$0")"
-ask() {  # ask "prompt" -> prints the answer (from the keyboard, not stdin,
-         # because stdin is the pipe when run via `curl | bash`)
+ask() {  # ask "prompt" -> prints the answer. Reads the keyboard (/dev/tty), not
+         # stdin, because stdin is the pipe when run via `curl | bash`.
   local answer=""
-  { read -rp "$1" answer < /dev/tty; } 2>/dev/null || true
+  if { exec 3<>/dev/tty; } 2>/dev/null; then
+    printf '%s' "$1" >&3
+    read -r answer <&3 || true
+    exec 3>&-
+  fi
   printf '%s' "$answer"
 }
 
