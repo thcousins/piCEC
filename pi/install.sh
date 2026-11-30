@@ -140,7 +140,11 @@ echo "==> Starting service"
 systemctl daemon-reload
 systemctl enable picec >/dev/null 2>&1
 systemctl restart picec
-sleep 3
+# A Pi Zero takes a few seconds to start Python - wait for the service
+for _ in $(seq 1 30); do
+  curl -s -o /dev/null --max-time 2 "http://localhost:$(. "$CONF"; echo "${PORT:-8080}")/" && break
+  sleep 1
+done
 
 # shellcheck disable=SC1090
 source "$CONF"

@@ -35,7 +35,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.2"
+VERSION = "1.3"
 CONF_FILE = Path("/etc/picec.conf")
 WEB_PAGE = Path("/usr/local/share/picec/index.html")
 DEFAULTS = {
@@ -79,6 +79,7 @@ DEV = CONF["CEC_DEVICE"]
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("picec")
 lock = threading.Lock()  # one CEC conversation at a time
+CEC_READY = threading.Event()  # set once the Pi is registered on the CEC bus
 STARTED = time.time()
 EVENTS = deque(maxlen=40)                 # recent commands, for the web page
 LAST_SEEN = {"usb": None, "network": None}  # when the computer last called, per route
@@ -114,6 +115,7 @@ def setup():
         if rc == 0:
             log.info("CEC ready on %s (computer input: %s, this Pi: %s)",
                      DEV, source() or "not set", INFO["pi_phys_addr"])
+            CEC_READY.set()
             return
         log.warning("CEC setup failed, retrying in 5s: %s", out[-200:])
         time.sleep(5)
@@ -179,6 +181,9 @@ def run(name, via, quiet=False):
     action = ACTIONS.get(name)
     if not action:
         return False, f"unknown command '{name}' (use on, off, status, source)"
+    if name != "ping" and not CEC_READY.wait(timeout=20):
+        return False, ("CEC not ready yet - piCEC is still starting, or can't reach the "
+                       "TV over HDMI (check the cable, and that CEC is on in the TV's settings)")
     with lock:
         try:
             rc, out = action()
@@ -392,10 +397,18 @@ def restore_source():
         run("source", "startup")
 
 
-if __name__ == "__main__":
-    setup()
+def start_cec():
+    """CEC setup can take a while (or wait for the TV), so it runs in the
+    background: the web page and API are available straight away."""
+    setup()  # retries until the Pi is registered on the CEC bus
     if source() and CONF["RESTORE_SOURCE_ON_START"] == "1":
-        threading.Thread(target=restore_source, daemon=True).start()
+        restore_source()
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("0.0.0.0", int(CONF["PORT"])), Handler)
+    log.info("piCEC %s listening on port %s", VERSION, CONF["PORT"])
+    threading.Thread(target=start_cec, daemon=True).start()
     if CONF["USB_SERIAL"]:
         threading.Thread(target=serial_loop, args=(CONF["USB_SERIAL"],), daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", int(CONF["PORT"])), Handler).serve_forever()
+    server.serve_forever()
