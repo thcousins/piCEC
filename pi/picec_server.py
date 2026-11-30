@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
-"""piCEC server: a tiny HTTP-to-HDMI-CEC bridge. Runs on the Raspberry Pi.
+"""piCEC server: switches a TV over HDMI-CEC on request. Runs on the Raspberry Pi.
 
-  GET /on      -> CEC "Image View On" to the TV (discrete power on),
-                  then switch the TV to the computer's HDMI input
-  GET /off     -> CEC "Standby" to the TV (discrete power off)
-  GET /status  -> asks the TV for its power status
-  GET /source  -> switch the TV to the computer's HDMI input
+Listens two ways, both running the same commands:
+  - HTTP on the network:   GET /on, /off, /status, /source
+  - USB serial (when the Pi is plugged into the computer as a USB gadget):
+    one command per line ("on", "off", "status", "source", "ping"),
+    answered with one line starting "ok" or "error".
+
+Commands:
+  on      CEC "Image View On" (discrete power on), then switch the TV to the
+          computer's HDMI input
+  off     CEC "Standby" (discrete power off)
+  status  ask the TV for its power status
+  source  switch the TV to the computer's HDMI input
+  ping    check piCEC is there (USB only)
 
 Settings come from /etc/picec.conf. Uses cec-ctl (v4l-utils); no other
 dependencies beyond Python 3.
 """
 import logging
+import os
 import shlex
 import subprocess
 import threading
 import time
+import tty
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -25,6 +35,7 @@ DEFAULTS = {
     "OSD_NAME": "piCEC",
     "SOURCE_PHYS_ADDR": "1.0.0.0",  # the computer's HDMI port; empty to disable
     "SWITCH_DELAY": "3",            # seconds between power-on and input switch
+    "USB_SERIAL": "/dev/ttyGS0",    # USB gadget serial port; empty to disable
 }
 
 
@@ -49,6 +60,8 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("picec")
 lock = threading.Lock()  # one CEC conversation at a time
 
+
+# --- CEC -------------------------------------------------------------------
 
 def cec(*args, timeout=10):
     r = subprocess.run(["cec-ctl", "-d", DEV, "-s", *args],
@@ -117,26 +130,38 @@ def tv_source():
     return announce_source()
 
 
-ROUTES = {"/on": tv_on, "/off": tv_off, "/status": tv_status, "/source": tv_source}
+ACTIONS = {"on": tv_on, "off": tv_off, "status": tv_status, "source": tv_source,
+           "ping": lambda: (0, "piCEC")}
 
+
+def run(name, via):
+    """Run a command by name. Returns (ok, output)."""
+    action = ACTIONS.get(name)
+    if not action:
+        return False, f"unknown command '{name}' (use on, off, status, source)"
+    with lock:
+        try:
+            rc, out = action()
+        except Exception as e:  # e.g. cec-ctl timeout
+            rc, out = 1, repr(e)
+    if name != "ping":
+        last = out.splitlines()[-1] if out else ""
+        log.info("%s via %s -> %s %s", name, via, "ok" if rc == 0 else f"error rc={rc}", last)
+    return rc == 0, out
+
+
+# --- HTTP (network) ----------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        action = ROUTES.get(self.path.rstrip("/") or "/")
-        if not action:
+        name = self.path.strip("/")
+        if name not in ACTIONS or name == "ping":
             body = b"piCEC: use /on, /off, /status or /source\n"
             self.send_response(404)
         else:
-            with lock:
-                try:
-                    rc, out = action()
-                except Exception as e:  # e.g. cec-ctl timeout
-                    rc, out = 1, repr(e)
-            last = out.splitlines()[-1] if out else ""
-            log.info("%s from %s -> %s %s", self.path, self.client_address[0],
-                     "ok" if rc == 0 else f"error rc={rc}", last)
-            body = (("ok" if rc == 0 else "error") + "\n" + out + "\n").encode()
-            self.send_response(200 if rc == 0 else 500)
+            ok, out = run(name, f"network ({self.client_address[0]})")
+            body = (("ok" if ok else "error") + "\n" + out + "\n").encode()
+            self.send_response(200 if ok else 500)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -146,6 +171,53 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+# --- USB serial (gadget mode) -------------------------------------------------
+
+def serial_loop(dev):
+    """Answer one-line commands on the USB gadget serial port."""
+    announced_missing = False
+    while True:
+        if not os.path.exists(dev):
+            if not announced_missing:
+                log.info("USB serial %s not present (USB gadget mode off?) - "
+                         "network only for now", dev)
+                announced_missing = True
+            time.sleep(10)
+            continue
+        announced_missing = False
+        fd = None
+        try:
+            fd = os.open(dev, os.O_RDWR | os.O_NOCTTY)
+            tty.setraw(fd)  # no echo, no line editing
+            log.info("USB serial listening on %s", dev)
+            buf = b""
+            while True:
+                chunk = os.read(fd, 256)
+                if not chunk:  # computer not connected yet
+                    time.sleep(0.5)
+                    continue
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    name = line.decode(errors="replace").strip().lower()
+                    if not name:
+                        continue
+                    ok, out = run(name, "usb")
+                    last = out.splitlines()[-1].strip() if out else ""
+                    os.write(fd, f"{'ok' if ok else 'error'} {last}\n".encode())
+        except OSError as e:
+            log.warning("USB serial error (%s) - retrying in 5s", e)
+            time.sleep(5)
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
 if __name__ == "__main__":
     setup()
+    if CONF["USB_SERIAL"]:
+        threading.Thread(target=serial_loop, args=(CONF["USB_SERIAL"],), daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(CONF["PORT"])), Handler).serve_forever()

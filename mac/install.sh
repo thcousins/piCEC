@@ -32,6 +32,7 @@ fi
 echo "==> Installing files"
 mkdir -p "$LIB" /usr/local/bin /usr/local/etc
 install -m 755 -o root -g wheel display_watch.py "$LIB/display_watch.py"
+install -m 755 -o root -g wheel usb.py "$LIB/usb.py"
 install -m 755 -o root -g wheel picec /usr/local/bin/picec
 touch "$LOG"
 chmod 666 "$LOG"   # so `picec` run from Terminal can log too
@@ -46,6 +47,9 @@ if [ ! -f "$CONF" ]; then
   host=${host:-tvpi.local}
   cat > "$CONF" <<EOF
 # piCEC settings (Mac side). Changes take effect immediately.
+# USB is tried first if the Pi is plugged into this Mac (USB=off to disable),
+# then the network:
+USB=auto
 PI_URL="http://${host}:8080"
 LOG="$LOG"
 # Optional commands to run if the Pi can't be reached (leave empty to disable).

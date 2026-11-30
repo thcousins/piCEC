@@ -1,12 +1,17 @@
 #!/bin/bash
 # piCEC command line (Mac): picec on | off | status | source
-# Asks the Pi to switch the TV over HDMI-CEC. If the Pi can't be reached and a
-# fallback command is configured, runs that instead.
+#
+# Asks the Pi to switch the TV over HDMI-CEC, trying in order:
+#   1. USB    - if the Pi is plugged into this Mac (USB gadget mode)
+#   2. network - PI_URL
+#   3. FALLBACK_ON / FALLBACK_OFF commands, if configured
 CONF=/usr/local/etc/picec.conf
 PI_URL="http://tvpi.local:8080"
+USB=auto
 LOG=/Library/Logs/piCEC.log
 FALLBACK_ON=""
 FALLBACK_OFF=""
+USB_HELPER=/usr/local/lib/picec/usb.py
 # shellcheck disable=SC1090
 [ -f "$CONF" ] && source "$CONF"
 
@@ -25,23 +30,38 @@ case "$cmd" in
   *)
     echo "usage: picec on | off | status | source"
     echo "  on/off   switch the TV on (and to this Mac's input) or to standby"
-    echo "  status   ask the TV whether it's on or in standby"
+    echo "  status   ask the TV whether it's on or in standby, and show the route used"
     echo "  source   switch the TV to this Mac's input"
     echo "Settings: $CONF   Log: $LOG"
     exit 2 ;;
 esac
 
-if out=$(curl -fsS --max-time 20 --retry "$retries" --retry-delay 2 --retry-all-errors \
-              "$PI_URL/$cmd" 2>&1); then
-  if [ "$cmd" = status ]; then
-    echo "$out" | tail -n +2
-  else
-    log "piCEC $cmd: ok"
+# 1. USB
+if [ "$USB" != "off" ] && [ -x /usr/bin/python3 ] && [ -f "$USB_HELPER" ]; then
+  out=$(/usr/bin/python3 "$USB_HELPER" "$cmd" 20)
+  rc=$?
+  if [ $rc -eq 0 ]; then
+    if [ "$cmd" = status ]; then echo "${out#ok } (via USB)"; else log "piCEC $cmd: ok (USB)"; fi
+    exit 0
+  elif [ $rc -eq 1 ]; then
+    log "piCEC $cmd: Pi reported an error over USB ($out)"
+    [ "$cmd" = status ] && echo "$out"
+    exit 1   # the Pi was reached - the network would give the same answer
   fi
-  exit 0
+  # rc 3: no USB device or no answer -> try the network
 fi
 
-log "piCEC $cmd: Pi unreachable or failed ($(echo "$out" | tail -1))"
+# 2. Network
+if [ -n "$PI_URL" ]; then
+  if out=$(curl -fsS --max-time 20 --retry "$retries" --retry-delay 2 --retry-all-errors \
+                "$PI_URL/$cmd" 2>&1); then
+    if [ "$cmd" = status ]; then echo "$(echo "$out" | tail -n +2) (via network)"; else log "piCEC $cmd: ok (network)"; fi
+    exit 0
+  fi
+  log "piCEC $cmd: Pi unreachable over USB and network ($(echo "$out" | tail -1))"
+fi
+
+# 3. Fallback command
 fallback=""
 [ "$cmd" = on ] && fallback=$FALLBACK_ON
 [ "$cmd" = off ] && fallback=$FALLBACK_OFF
@@ -50,4 +70,5 @@ if [ -n "$fallback" ]; then
   bash -c "$fallback"
   exit $?
 fi
+[ "$cmd" = status ] && echo "Pi unreachable over USB and network"
 exit 1

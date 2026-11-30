@@ -5,15 +5,15 @@ Use a TV as a Mac monitor, and have it behave like one: the TV goes to standby w
 Macs don't speak HDMI-CEC, the standard TVs use to switch each other on and off. piCEC adds it with a Raspberry Pi plugged into a **spare HDMI port** on the TV. The Mac's own HDMI cable isn't touched, so picture quality is unaffected.
 
 ```
- Mac ──HDMI 1──────────────▶ TV
-  │                          ▲
-  │ "display off/on"         │ HDMI-CEC: Standby / Image View On / Active Source
-  ▼                          │
- display watcher ──HTTP──▶ Raspberry Pi ──HDMI 2──┘
+ Mac ──HDMI 1─────────────────────────▶ TV
+  │                                     ▲
+  │ "display off/on"                    │ HDMI-CEC: Standby / Image View On / Active Source
+  ▼                                     │
+ display watcher ──USB (or network)──▶ Raspberry Pi ──HDMI 2──┘
 ```
 
-- **On the Mac**, a small service watches for the display turning off or on: idle timeout, hot corner, sleep and wake, or unlock tools such as BLEUnlock. It tells the Pi.
-- **On the Pi**, a tiny web service turns that into CEC commands:
+- **On the Mac**, a small service watches for the display turning off or on: idle timeout, hot corner, sleep and wake, or unlock tools such as BLEUnlock. It tells the Pi, **over USB if the Pi is plugged into the Mac, otherwise over the network**.
+- **On the Pi**, a small service turns that into CEC commands:
   - **off:** "Standby"
   - **on:** "Image View On", then "Active Source" for the Mac's HDMI port, so the TV always comes up on the Mac
 - CEC has separate **on** and **off** commands, unlike an IR remote's power toggle, so it can never switch the TV the wrong way.
@@ -24,8 +24,9 @@ It works with most TVs that support HDMI-CEC, which manufacturers often brand: S
 
 - A Raspberry Pi with HDMI. A **Pi Zero W** is plenty; any Pi with Wi-Fi or Ethernet works.
 - An HDMI cable to a **spare HDMI input** on the TV (mini-HDMI to HDMI for a Pi Zero).
-- **Power for the Pi from anything except the TV.** A TV cuts power to its USB ports in standby, so the Pi couldn't switch it back on. A USB port on the Mac works well if the Mac stays on.
-- The Pi and the Mac on the same network.
+- **Power for the Pi from anything except the TV.** A TV cuts power to its USB ports in standby, so the Pi couldn't switch it back on.
+- **Recommended: a USB cable from the Pi to the Mac.** On a Pi Zero, use the port marked **USB**, not PWR, and a cable that carries data, not a charge-only one. This one cable powers the Pi and gives a direct connection that doesn't depend on Wi-Fi. It's best when the Mac stays on, because the Pi restarts whenever the Mac does. USB needs a Pi with a USB device ("OTG") port: Zero, Zero W, Zero 2 W, 4 or 5.
+- The Pi and the Mac on the same network. It's used for setup, and as the backup route if USB isn't connected.
 - On the TV: **CEC switched on**, plus any "auto power on" option for devices.
 
 ## Quick install
@@ -58,6 +59,8 @@ Both sides install as services that **start automatically after every reboot**: 
    curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash
    ```
    It shows which HDMI input the Pi is on, then asks which input the **Mac** uses. Your answer is saved to `/etc/picec.conf` and the service starts.
+
+   It also asks whether to **enable the USB connection**. The default is yes on a Pi Zero. If you say yes, it tells you to reboot (`sudo reboot`) at the end. After that, connect the Pi's **USB** data port to the Mac. `picec usb` on the Pi shows whether USB is enabled.
 6. Test it:
    ```bash
    picec off      # TV goes to standby
@@ -94,8 +97,9 @@ To watch it working: `tail -f /Library/Logs/piCEC.log`
 
 **Mac:** `picec on | off | status | source`
 
-**Pi:** `picec on | off | status | source | scan | log`
+**Pi:** `picec on | off | status | source | scan | usb | log`
 
+- `status` on the Mac also shows the route it used: "(via USB)" or "(via network)".
 - `source` switches the TV to the Mac's input without powering anything.
 - `scan` lists every device on the CEC bus with its address. Useful to find the right port, especially behind an AV receiver.
 - `log` shows the Pi service's recent log.
@@ -111,12 +115,14 @@ To watch it working: `tail -f /Library/Logs/piCEC.log`
 | `PORT` | `8080` | Web service port. |
 | `CEC_DEVICE` | `/dev/cec0` | CEC device. |
 | `OSD_NAME` | `piCEC` | Name the TV may show for the Pi. |
+| `USB_SERIAL` | `/dev/ttyGS0` | The USB connection to the computer. Empty means network only. |
 
 **Mac: `/usr/local/etc/picec.conf`.** Changes apply immediately.
 
 | Setting | Meaning |
 |---|---|
-| `PI_URL` | The Pi's address, e.g. `http://tvpi.local:8080`. A fixed IP is more robust than `.local`. |
+| `USB` | `auto` (default): use USB if the Pi is plugged into this Mac, otherwise the network. `off`: network only. |
+| `PI_URL` | The Pi's network address, e.g. `http://tvpi.local:8080`. A fixed IP is more robust than `.local`. |
 | `FALLBACK_ON` / `FALLBACK_OFF` | Optional commands to run if the Pi can't be reached. |
 
 ## Optional: Hisense VIDAA network fallback
@@ -149,7 +155,9 @@ Notes:
 | TV comes on but on the Pi's input | Set `SOURCE_PHYS_ADDR` to the Mac's port. Try `picec source` to test. |
 | Nothing happens when the display turns off | The log should show `WATCH display turned off`. If not, check the service: `sudo launchctl print system/com.picec.displaywatch \| grep state`. Test detection with `/usr/bin/python3 /usr/local/lib/picec/display_watch.py --test`. |
 | `WATCH` lines, then "Pi unreachable" | Check `PI_URL`. `curl http://tvpi.local:8080/status` from Terminal should answer. |
-| TV doesn't come on after a long time off | Give the Pi a fixed IP, and use it in `PI_URL`. |
+| TV doesn't come on after a long time off | Give the Pi a fixed IP, and use it in `PI_URL`. Or use USB, which doesn't depend on the network. |
+| `picec status` says "via network" though the Pi is plugged in by USB | On the Pi, `picec usb` should say it's on. If not, re-run the installer, answer yes to USB, and reboot. Check the cable is in the Pi's **USB** port (not PWR) and carries data: charge-only cables are common. On the Mac, `ioreg -r -n piCEC` should list the device. |
+| The Pi was already in USB gadget mode for something else | piCEC adds `dtoverlay=dwc2` and loads `g_serial`. If another gadget (e.g. `g_ether` in `cmdline.txt`) is configured, remove it first, or answer no to USB. |
 
 ### Why the Mac side works this way
 

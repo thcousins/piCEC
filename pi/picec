@@ -12,12 +12,19 @@ case "${1:-}" in
     cec-ctl -d "$CEC_DEVICE" -s -S ;;
   log)
     journalctl -u picec -n "${2:-50}" --no-pager ;;
+  usb)
+    if [ -e "${USB_SERIAL:-/dev/ttyGS0}" ]; then
+      echo "USB gadget is on (${USB_SERIAL:-/dev/ttyGS0}). The computer sees it as 'piCEC'."
+    else
+      echo "USB gadget is off. Enable it by re-running the installer, then reboot."
+    fi ;;
   *)
-    echo "usage: picec on | off | status | source | scan | log [lines]"
+    echo "usage: picec on | off | status | source | scan | usb | log [lines]"
     echo "  on/off   switch the TV on (and to the computer's input) or to standby"
     echo "  status   ask the TV whether it's on or in standby"
     echo "  source   switch the TV to the computer's input"
     echo "  scan     list devices on the HDMI-CEC bus, with their addresses"
+    echo "  usb      show whether the USB connection to the computer is enabled"
     echo "  log      show the service's recent log"
     exit 2 ;;
 esac

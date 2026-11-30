@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ "$EUID" -ne 0 ]; then
-  exec sudo PICEC_HDMI_PORT="${PICEC_HDMI_PORT:-}" bash "$0" "$@"
+  exec sudo PICEC_HDMI_PORT="${PICEC_HDMI_PORT:-}" PICEC_USB="${PICEC_USB:-}" bash "$0" "$@"
 fi
 
 CONF=/etc/picec.conf
@@ -56,8 +56,44 @@ OSD_NAME=piCEC
 SOURCE_PHYS_ADDR=${port}.0.0.0
 # Seconds to wait after power-on before switching input
 SWITCH_DELAY=3
+# USB gadget serial port used when the Pi is plugged into the computer by USB.
+# Leave empty to listen on the network only.
+USB_SERIAL=/dev/ttyGS0
 EOF
   echo "Saved $CONF"
+fi
+
+# --- USB connection to the computer (USB gadget mode) ---
+# The Pi appears to the computer as a USB serial device called "piCEC". The
+# computer then uses USB first, and the network only if USB isn't available.
+# Needs a Pi with a USB device ("OTG") port: Zero, Zero W, Zero 2 W, 4, 5.
+NEED_REBOOT=0
+CONFIG_TXT=/boot/firmware/config.txt
+[ -f "$CONFIG_TXT" ] || CONFIG_TXT=/boot/config.txt
+if [ ! -f /etc/modules-load.d/picec-usb.conf ]; then
+  model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo "unknown")
+  case "$model" in *Zero*) default=y ;; *) default=n ;; esac
+  usb=${PICEC_USB:-}
+  if [ -z "$usb" ]; then
+    echo
+    echo "This is a $model."
+    echo "piCEC can also talk to the computer over a USB cable (and the computer"
+    echo "can power the Pi through it). The network is still used as a backup."
+    if [ "$default" = y ]; then hint="[Y/n]"; else hint="[y/N]"; fi
+    { read -rp "Enable the USB connection? $hint " usb < /dev/tty; } 2>/dev/null || true
+  fi
+  usb=${usb:-$default}
+  case "$usb" in
+    [Yy]*)
+      echo "==> Enabling USB gadget mode"
+      if ! grep -q '^dtoverlay=dwc2' "$CONFIG_TXT"; then
+        printf '\n[all]\n# piCEC: USB gadget mode\ndtoverlay=dwc2,dr_mode=peripheral\n' >> "$CONFIG_TXT"
+      fi
+      printf 'dwc2\ng_serial\n' > /etc/modules-load.d/picec-usb.conf
+      echo 'options g_serial iProduct=piCEC iManufacturer=piCEC' > /etc/modprobe.d/picec-usb.conf
+      NEED_REBOOT=1 ;;
+    *) echo "USB connection not enabled (network only). Re-run the installer to change this." ;;
+  esac
 fi
 
 echo "==> Starting service"
@@ -75,3 +111,9 @@ curl -sS --max-time 15 "http://localhost:${PORT:-8080}/status" || \
 echo
 echo "Done. Try:  picec off   then   picec on"
 echo "The Mac can now reach this Pi at:  http://$(hostname).local:${PORT:-8080}"
+if [ "$NEED_REBOOT" = 1 ]; then
+  echo
+  echo "USB: reboot to finish enabling it:  sudo reboot"
+  echo "Then connect the Pi's USB data port (on a Pi Zero: the one marked USB,"
+  echo "not PWR) to the computer with a data-capable cable. It also powers the Pi."
+fi
