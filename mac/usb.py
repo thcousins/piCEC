@@ -13,6 +13,7 @@ answer (try the network instead).
 import os
 import re
 import select
+import signal
 import subprocess
 import sys
 import termios
@@ -47,25 +48,27 @@ def find_port():
     return None
 
 
-def main():
-    if len(sys.argv) < 2:
-        print(__doc__)
-        return 2
-    cmd = sys.argv[1]
-    timeout = float(sys.argv[2]) if len(sys.argv) > 2 else 20
-    port = find_port()
-    if not port:
-        print("no piCEC USB device")
-        return 3
+class Timeout(Exception):
+    pass
+
+
+def _alarm(signum, frame):
+    raise Timeout()
+
+
+def talk(port, cmd, timeout):
+    """Send one command and return the reply line, or None if there's no answer."""
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    except OSError as e:
-        print(f"can't open {port}: {e}")
-        return 3
-    try:
-        tty.setraw(fd)
-        termios.tcflush(fd, termios.TCIOFLUSH)  # drop anything left over
-        os.write(fd, (cmd + "\n").encode())
+        # Discard anything stale first, then switch to raw mode without waiting
+        # for output to drain (TCSANOW) - waiting can block forever if the Pi
+        # isn't reading.
+        termios.tcflush(fd, termios.TCIOFLUSH)
+        tty.setraw(fd, termios.TCSANOW)
+        try:
+            os.write(fd, (cmd + "\n").encode())
+        except BlockingIOError:
+            return None  # the Pi isn't accepting data
         buf = b""
         end = time.time() + timeout
         while b"\n" not in buf and time.time() < end:
@@ -75,12 +78,45 @@ def main():
                     buf += os.read(fd, 1024)
                 except BlockingIOError:
                     pass
+        if b"\n" not in buf:
+            return None
+        return buf.split(b"\n", 1)[0].decode(errors="replace").strip()
     finally:
+        # Drop any unsent data before closing: on macOS, close() otherwise waits
+        # (indefinitely) for it to be read.
+        try:
+            termios.tcflush(fd, termios.TCIOFLUSH)
+        except termios.error:
+            pass
         os.close(fd)
-    if b"\n" not in buf:
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 2
+    cmd = sys.argv[1]
+    timeout = float(sys.argv[2]) if len(sys.argv) > 2 else 12
+    port = find_port()
+    if not port:
+        print("no piCEC USB device")
+        return 3
+    # Hard limit on the whole exchange, so a stuck port can never hang the caller
+    signal.signal(signal.SIGALRM, _alarm)
+    signal.alarm(int(timeout) + 5)
+    try:
+        line = talk(port, cmd, timeout)
+    except Timeout:
+        print(f"USB timed out ({port})")
+        return 3
+    except OSError as e:
+        print(f"USB error on {port}: {e}")
+        return 3
+    finally:
+        signal.alarm(0)
+    if line is None:
         print(f"no answer over USB ({port})")
         return 3
-    line = buf.split(b"\n", 1)[0].decode(errors="replace").strip()
     print(line)
     return 0 if line.startswith("ok") else 1
 

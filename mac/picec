@@ -36,7 +36,7 @@ esac
 
 # 1. USB
 if [ "$USB" != "off" ] && [ -x /usr/bin/python3 ] && [ -f "$USB_HELPER" ]; then
-  out=$(/usr/bin/python3 "$USB_HELPER" "$cmd" 20)
+  out=$(/usr/bin/python3 "$USB_HELPER" "$cmd" 12)
   rc=$?
   if [ $rc -eq 0 ]; then
     if [ "$cmd" = status ]; then echo "${out#ok } (via USB)"; else log "piCEC $cmd: ok (USB)"; fi

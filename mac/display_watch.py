@@ -21,6 +21,7 @@ SYNC_AT_START=0 in /usr/local/etc/picec.conf to turn this off.
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -69,9 +70,19 @@ lock = threading.Lock()  # one picec command at a time
 seen = None              # newest display event, shared with the sync thread
 
 
+COMMAND_LIMIT = 120  # seconds; a command should never take this long
+
+
 def picec(state):
+    """Run `picec on|off`, but never let it stall the watcher."""
     with lock:
-        subprocess.run([PICEC, state])
+        p = subprocess.Popen([PICEC, state], start_new_session=True)
+        try:
+            p.wait(timeout=COMMAND_LIMIT)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            say(f"picec {state} took over {COMMAND_LIMIT}s - stopped it")
 
 
 def sync_at_start():
