@@ -1,9 +1,11 @@
 #!/bin/bash
 # piCEC - install or update the Raspberry Pi side.
-# Run from the repo:  ./pi/install.sh   (re-run after `git pull` to update)
+# Usually run via the one-line installer (see README). Re-run it to update.
 set -euo pipefail
 cd "$(dirname "$0")"
-[ "$EUID" -eq 0 ] || exec sudo "$0" "$@"
+if [ "$EUID" -ne 0 ]; then
+  exec sudo PICEC_HDMI_PORT="${PICEC_HDMI_PORT:-}" bash "$0" "$@"
+fi
 
 CONF=/etc/picec.conf
 
@@ -37,7 +39,11 @@ if [ ! -f "$CONF" ]; then
     pi_addr=$(cec-ctl -d /dev/cec0 2>/dev/null | awk -F': ' '/Physical Address/ {print $2; exit}')
     [ -n "${pi_addr:-}" ] && echo "This Pi is on HDMI ${pi_addr%%.*} (CEC address $pi_addr)."
   fi
-  read -rp "Which HDMI input is the computer plugged into? [1] " port
+  port=${PICEC_HDMI_PORT:-}
+  if [ -z "$port" ]; then
+    # read from the keyboard, not stdin (stdin is the pipe when run via curl | bash)
+    { read -rp "Which HDMI input is the computer plugged into? [1] " port < /dev/tty; } 2>/dev/null || true
+  fi
   port=${port:-1}
   cat > "$CONF" <<EOF
 # piCEC settings (Pi side). Restart after editing: sudo systemctl restart picec

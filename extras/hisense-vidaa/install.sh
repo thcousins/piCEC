@@ -32,8 +32,12 @@ set_conf() {  # set_conf KEY VALUE  (VALUE written verbatim, so quote it yoursel
 if ! grep -q '^VIDAA_TV_IP=.' "$CONF"; then
   echo
   echo "Find these on the TV: Settings > Network > Network Information."
-  read -rp "TV's IP address: " ip
-  read -rp "TV's MAC address: " mac
+  ip=""; mac=""
+  { read -rp "TV's IP address: " ip < /dev/tty; } 2>/dev/null || true
+  { read -rp "TV's MAC address: " mac < /dev/tty; } 2>/dev/null || true
+  if [ -z "$ip" ] || [ -z "$mac" ]; then
+    echo "TV IP and MAC are needed - re-run in a terminal." >&2; exit 1
+  fi
   set_conf VIDAA_TV_IP "\"$ip\""
   set_conf VIDAA_TV_MAC "\"$mac\""
   set_conf VIDAA_AUTH "\"MODERN\""
@@ -43,7 +47,7 @@ set_conf FALLBACK_ON  "'\"$PY\" $LIB/tv_on.py'"
 set_conf FALLBACK_OFF "'\"$PY\" $LIB/tv_off.py'"
 
 echo
-echo "Done. Next, with the TV ON:"
+echo "Hisense fallback installed. Next, with the TV ON:"
 echo "  1. Check the login style:  \"$PY\" $LIB/tv_probe.py"
 echo "     (if the ACCEPTED one isn't MODERN, change VIDAA_AUTH in $CONF)"
 echo "  2. Pair:                   \"$PY\" $LIB/tv_pair.py"

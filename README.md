@@ -28,50 +28,67 @@ It works with most TVs that support HDMI-CEC, which manufacturers often brand: S
 - The Pi and the Mac on the same network.
 - On the TV: **CEC switched on**, plus any "auto power on" option for devices.
 
-## Install: Raspberry Pi
+## Quick install
 
-1. Flash **Raspberry Pi OS Lite** with Raspberry Pi Imager. In its settings, set the hostname (e.g. `tvpi`), a user, **SSH** and your **Wi-Fi**.
-2. Connect the Pi's HDMI to a spare input on the TV, power it up, and SSH in.
-3. Install:
-   ```bash
-   sudo apt install -y git
-   git clone https://github.com/thcousins/piCEC.git
-   ./piCEC/pi/install.sh
-   ```
-   It asks which HDMI input the **Mac** is on, saves that to `/etc/picec.conf`, and starts the `picec` service.
-4. Test it:
-   ```bash
-   picec off      # TV goes to standby
-   picec on       # TV comes back on, on the Mac's input
-   picec status
-   ```
-
-To update later: `cd piCEC && git pull && ./pi/install.sh`
-
-## Install: Mac
+Install the Pi first, then the Mac. Both use the same command: it works out which machine it's on.
 
 ```bash
-git clone https://github.com/thcousins/piCEC.git
-cd piCEC
-./mac/install.sh
+curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash
 ```
 
-It asks for the Pi's address (default `tvpi.local`), saves it to `/usr/local/etc/picec.conf`, and installs:
+**To update** either machine, run the same command again. Your settings are kept.
+
+Both sides install as services that **start automatically after every reboot**: a systemd service on the Pi, and a launch daemon on the Mac.
+
+### 1. Raspberry Pi
+
+1. In **Raspberry Pi Imager**, flash **Raspberry Pi OS Lite**. In its settings:
+   - set a hostname, e.g. `tvpi`
+   - create a user
+   - turn on **SSH**
+   - add your **Wi-Fi**
+2. Plug the Pi's HDMI into a **spare input** on the TV, and power the Pi (not from the TV's USB port). Wait a minute for it to boot.
+3. On the TV, make sure **CEC** is switched on. It's often under Settings → System, or Inputs / HDMI & CEC.
+4. From your Mac's Terminal, log in to the Pi:
+   ```bash
+   ssh <your-user>@tvpi.local
+   ```
+5. Run the installer:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash
+   ```
+   It shows which HDMI input the Pi is on, then asks which input the **Mac** uses. Your answer is saved to `/etc/picec.conf` and the service starts.
+6. Test it:
+   ```bash
+   picec off      # TV goes to standby
+   picec on       # TV comes back on, showing the Mac
+   ```
+   Then type `exit` to log out of the Pi.
+
+### 2. Mac
+
+1. Open **Terminal** on the Mac and run:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash
+   ```
+2. When asked, enter your **Mac password**. That's needed to install the system service.
+3. When asked, enter the **Pi's address**. Press Enter for `tvpi.local`, or type its IP address.
+4. It finishes by asking the Pi for the TV's status. If that works, you're done.
+5. **Try it:** turn the display off, for example with a hot corner set to **Put Display to Sleep**. Within a few seconds the TV goes to standby. Move the mouse and it comes back on.
+
+What gets installed:
 
 | What | Where |
 |---|---|
 | `picec` command | `/usr/local/bin/picec` |
 | Display watcher | `/usr/local/lib/picec/display_watch.py` |
 | System service | `/Library/LaunchDaemons/com.picec.displaywatch.plist` |
+| Settings | `/usr/local/etc/picec.conf` |
 | Log | `/Library/Logs/piCEC.log` |
 
-Test it with a hot corner set to **Put Display to Sleep**: the TV should go to standby, and come back when you move the mouse. Then check:
+To watch it working: `tail -f /Library/Logs/piCEC.log`
 
-```bash
-tail -f /Library/Logs/piCEC.log
-```
-
-To update later: `git pull && ./mac/install.sh`
+> **Why not a .pkg installer?** A macOS installer package that opens without security warnings needs a paid Apple Developer ID to sign it. Files downloaded with `curl` in Terminal aren't flagged by Gatekeeper, so the one-line command installs cleanly with no warnings.
 
 ## Commands
 
@@ -104,10 +121,10 @@ To update later: `git pull && ./mac/install.sh`
 
 ## Optional: Hisense VIDAA network fallback
 
-Hisense VIDAA TVs can also be controlled over the network, using the protocol the Hisense phone app uses. `extras/hisense-vidaa` uses that as a backup if the Pi is unreachable. Run it after the Mac install, as yourself (not with sudo):
+Hisense VIDAA TVs can also be controlled over the network, using the protocol the Hisense phone app uses. `extras/hisense-vidaa` uses that as a backup if the Pi is unreachable. Install it with the Mac install, or add it later, by running this on the Mac:
 
 ```bash
-./extras/hisense-vidaa/install.sh
+curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash -s -- --hisense
 ```
 
 It installs [vidaa-control](https://github.com/tombabolewski/vidaa-control), asks for the TV's IP and MAC address (TV: Settings → Network → Network Information), and sets `FALLBACK_ON`/`FALLBACK_OFF`. Then, with the TV on, check the login style and pair:
@@ -142,9 +159,10 @@ Notes:
 
 ## Uninstall
 
+On each machine:
+
 ```bash
-./mac/uninstall.sh      # on the Mac
-./pi/uninstall.sh       # on the Pi
+curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash -s -- --uninstall
 ```
 
 Both keep their settings file, in case you reinstall.
