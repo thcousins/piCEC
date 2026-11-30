@@ -65,6 +65,9 @@ if [ ! -f "$CONF" ]; then
 USB=auto
 PI_URL="http://${host}:8080"
 LOG="$LOG"
+# When the watcher starts (e.g. after a reboot), wait for the Pi, then make
+# the TV match the display. 0 to disable.
+SYNC_AT_START=1
 EOF
   echo "Saved $CONF"
 fi

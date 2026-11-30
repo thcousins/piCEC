@@ -39,7 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | b
 
 **To update** either machine, run the same command again. Your settings are kept.
 
-Both sides install as services that **start automatically after every reboot**: a systemd service on the Pi, and a launch daemon on the Mac.
+Both sides install as services that **start automatically after every reboot**: a systemd service on the Pi, and a launch daemon on the Mac. After a reboot, the Mac waits for the Pi to be reachable, then sets the TV to match the display (see `SYNC_AT_START`).
 
 ### 1. Raspberry Pi
 
@@ -124,6 +124,7 @@ To watch it working: `tail -f /Library/Logs/piCEC.log`
 |---|---|
 | `USB` | `auto` (default): use USB if the Pi is plugged into this Mac, otherwise the network. `off`: network only. |
 | `PI_URL` | The Pi's network address, e.g. `http://tvpi.local:8080`. A fixed IP is more robust than `.local`. |
+| `SYNC_AT_START` | `1` (default): when the watcher starts, e.g. after a reboot, wait up to 5 minutes for the Pi (which may be booting too), then switch the TV to match the display. `0` to disable. Not in your settings file? It defaults to `1`. |
 
 ## Troubleshooting
 

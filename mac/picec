@@ -16,6 +16,7 @@ log() {
   local line
   line="$(date '+%Y-%m-%d %H:%M:%S') $*"
   [ -t 1 ] && echo "$line"   # show it when run from Terminal
+  [ -n "${PICEC_QUIET:-}" ] && return 0   # e.g. repeated checks while the Pi boots
   { echo "$line" >> "$LOG"; } 2>/dev/null || true
 }
 
