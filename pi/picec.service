@@ -9,8 +9,9 @@ Restart=always
 RestartSec=5
 DynamicUser=yes
 # video: /dev/cec0   dialout: /dev/ttyGS0 (USB gadget serial)
-# picec: write /etc/picec.conf when settings are changed on the web page
-SupplementaryGroups=video dialout picec
+# picec-conf: write /etc/picec.conf when settings are changed on the web page
+# (not "picec": systemd uses that name for this service's own user)
+SupplementaryGroups=video dialout picec-conf
 
 [Install]
 WantedBy=multi-user.target

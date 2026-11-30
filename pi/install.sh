@@ -88,10 +88,14 @@ EOF
   echo "Saved $CONF"
 fi
 
-# The service runs as an unprivileged user; the "picec" group lets it save
-# settings changed on the web page.
-getent group picec >/dev/null || groupadd --system picec
-chgrp picec "$CONF"
+# The service runs as an unprivileged temporary user that systemd names after
+# the service ("picec"), so that name must stay free. The "picec-conf" group
+# lets it save settings changed on the web page.
+if getent group picec >/dev/null && ! getent passwd picec >/dev/null; then
+  groupdel picec   # clashed with systemd's user in piCEC 1.2
+fi
+getent group picec-conf >/dev/null || groupadd --system picec-conf
+chgrp picec-conf "$CONF"
 chmod 664 "$CONF"
 
 # --- USB connection to the computer (USB gadget mode) ---

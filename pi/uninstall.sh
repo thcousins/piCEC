@@ -5,6 +5,7 @@ set -euo pipefail
 systemctl disable --now picec 2>/dev/null || true
 rm -f /etc/systemd/system/picec.service /usr/local/bin/picec_server.py /usr/local/bin/picec
 rm -rf /usr/local/share/picec
+getent group picec-conf >/dev/null && groupdel picec-conf || true
 rm -f /etc/modules-load.d/picec-usb.conf /etc/modprobe.d/picec-usb.conf  # USB gadget (after reboot)
 # Remove piCEC's boot settings (each is a "# piCEC: ..." comment plus one line)
 for f in /boot/firmware/config.txt /boot/config.txt; do

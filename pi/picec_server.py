@@ -35,7 +35,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.3"
+VERSION = "1.3.1"
 CONF_FILE = Path("/etc/picec.conf")
 WEB_PAGE = Path("/usr/local/share/picec/index.html")
 DEFAULTS = {
