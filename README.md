@@ -109,12 +109,13 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 
 ## Commands
 
-**Mac:** `picec on | off | status | source`
+**Mac:** `picec on | off | status | source | tvstate`
 
 **Pi:** `picec on | off | status | source | scan | usb | log`
 
 - `status` on the Mac also shows the route it used: "(via USB)" or "(via network)".
 - `source` switches the TV to the Mac's input without powering anything.
+- `tvstate` shows what the Pi knows about the TV (on or standby), without contacting the TV.
 - `scan` lists every device on the CEC bus with its address. Useful to find the right port, especially behind an AV receiver.
 - `log` shows the Pi service's recent log.
 
@@ -164,7 +165,9 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 - **It only ever does one cheap check, depending on the TV.** While the TV is on, it asks macOS every 3 seconds whether the display is on (`pmset -g assertions`: powerd holds "Prevent sleep while display is on" exactly while it is). While the TV is off, it reads the time since the last key press or mouse move (`ioreg` `HIDIdleTime`) twice a second. Each check takes a few milliseconds. It doesn't use sleep/wake hooks such as sleepwatcher: Macs often only turn the display off without sleeping, and sleepwatcher's display hooks never fired on the Mac Studio this was developed on.
 - **It wakes the TV on input, not on macOS's "display on" event.** While the TV is in standby, macOS often turns the display on and straight back off a second later, because it can't find a screen. Earlier versions acted on the last event, sent "off", and the TV stayed in standby. After a wake, the display state is ignored for 60 seconds while the TV comes up. If the display is still asleep after that, the TV goes back to standby and the next input tries again.
 - **It runs as a root launch daemon.** macOS's *Local Network* privacy setting silently blocks per-user background processes from reaching devices on the network ("No route to host"), and never asks for permission. Root daemons are exempt.
-- **It reacts within half a second to input**, and within about 6 seconds to the display going to sleep.
+- **It notices when the TV was turned off with its remote.** While the TV is on, it also reads the idle time once a second. When you come back after a pause of 5 seconds or more, it asks the Pi once (`picec tvstate`) whether the TV is still on. The Pi answers from what it already knows, without contacting the TV, and the Mac wakes the TV if it's in standby.
+- **It reacts within half a second to input** (about a second if the TV was turned off with its remote), and within about 6 seconds to the display going to sleep.
+- **It can only react to input macOS receives.** If a mouse doesn't wake the Mac's display, it won't wake the TV either. Some Bluetooth mice need a click rather than a move after the display has been asleep.
 
 ## Uninstall
 

@@ -35,7 +35,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.4"
+VERSION = "1.5"
 CONF_FILE = Path("/etc/picec.conf")
 WEB_PAGE = Path("/usr/local/share/picec/index.html")
 DEFAULTS = {
@@ -208,7 +208,12 @@ def tv_scan():
 
 
 ACTIONS = {"on": tv_on, "off": tv_off, "status": tv_status, "source": tv_source,
-           "ping": lambda: (0, "piCEC")}
+           "ping": lambda: (0, "piCEC"),
+           # What the Pi knows about the TV, from listening - no CEC traffic.
+           # The Mac asks this when you come back to it, in case the TV was
+           # turned off with its remote.
+           "tvstate": lambda: (0, f"tv: {TV['power'] or 'unknown'}")}
+QUIET = ("ping", "tvstate")  # answered instantly, not shown in Recent activity
 
 
 def run(name, via, quiet=False):
@@ -217,7 +222,7 @@ def run(name, via, quiet=False):
     action = ACTIONS.get(name)
     if not action:
         return False, f"unknown command '{name}' (use on, off, status, source)"
-    if name != "ping" and not CEC_READY.wait(timeout=20):
+    if name not in QUIET and not CEC_READY.wait(timeout=20):
         return False, ("CEC not ready yet - piCEC is still starting, or can't reach the "
                        "TV over HDMI (check the cable, and that CEC is on in the TV's settings)")
     with lock:
@@ -242,7 +247,7 @@ def run(name, via, quiet=False):
             if m.group(1) == "standby" or TV["power"] is None:
                 tv_event(power="on" if m.group(1) == "on" else "standby",
                          how="Reported by the TV", record=False)
-    if name != "ping" and not quiet:
+    if name not in QUIET and not quiet:
         last = out.splitlines()[-1].strip() if out else ""
         log.info("%s via %s -> %s %s", name, via, "ok" if ok else f"error rc={rc}", last)
         EVENTS.appendleft({"time": time.time(), "command": name, "via": via,

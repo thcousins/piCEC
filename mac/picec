@@ -24,7 +24,7 @@ cmd=${1:-}
 case "$cmd" in
   on)            retries=6 ;;  # covers the Mac's network coming back after a full sleep
   off)           retries=2 ;;
-  status|source) retries=1 ;;
+  status|source|tvstate) retries=1 ;;
   *)
     echo "usage: picec on | off | status | source"
     echo "  on/off   switch the TV on (and to this Mac's input) or to standby"
@@ -39,10 +39,14 @@ if [ "$USB" != "off" ] && [ -x /usr/bin/python3 ] && [ -f "$USB_HELPER" ]; then
   out=$(/usr/bin/python3 "$USB_HELPER" "$cmd" 12)
   rc=$?
   if [ $rc -eq 0 ]; then
-    if [ "$cmd" = status ]; then echo "${out#ok } (via USB)"; else log "piCEC $cmd: ok (USB)"; fi
+    case $cmd in
+      status)  echo "${out#ok } (via USB)" ;;
+      tvstate) echo "${out#ok }" ;;   # asked often by the watcher: not logged
+      *)       log "piCEC $cmd: ok (USB)" ;;
+    esac
     exit 0
   elif [ $rc -eq 1 ]; then
-    log "piCEC $cmd: Pi reported an error over USB ($out)"
+    [ "$cmd" = tvstate ] || log "piCEC $cmd: Pi reported an error over USB ($out)"
     [ "$cmd" = status ] && echo "$out"
     exit 1   # the Pi was reached - the network would give the same answer
   fi
@@ -53,7 +57,11 @@ fi
 if [ -n "$PI_URL" ]; then
   if out=$(curl -fsS --max-time 20 --retry "$retries" --retry-delay 2 --retry-all-errors \
                 "$PI_URL/$cmd" 2>&1); then
-    if [ "$cmd" = status ]; then echo "$(echo "$out" | tail -n +2) (via network)"; else log "piCEC $cmd: ok (network)"; fi
+    case $cmd in
+      status)  echo "$(echo "$out" | tail -n +2) (via network)" ;;
+      tvstate) echo "$out" | tail -n +2 ;;
+      *)       log "piCEC $cmd: ok (network)" ;;
+    esac
     exit 0
   fi
   log "piCEC $cmd: Pi unreachable over USB and network ($(echo "$out" | tail -1))"

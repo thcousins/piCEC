@@ -3,6 +3,8 @@
 The Pi's version is shown at the top of its web page, and logged at start-up (`picec log | grep listening`).
 
 ## 1.5
+- **Waking after the TV's remote:** if the TV was turned off with its remote while the Mac's display stayed on, nothing used to wake it again. Now, when you come back to the Mac after a pause of 5 seconds or more, the Mac asks the Pi whether the TV is still on, and wakes it if not. **Update the Pi as well as the Mac** for this.
+- **Pi:** new `tvstate` command, answered from what the Pi knows about the TV, without any CEC traffic. It isn't shown in Recent activity.
 - **Mac:** the TV now wakes reliably, as soon as you press a key or move the mouse. The watcher used to act on the last display event in macOS's power log. While the TV was in standby, macOS often logged "display on" then "off" a second later (it couldn't find a screen), so the watcher sent "off" and the TV stayed in standby until you tried again.
 - **Mac:** much lighter. The watcher no longer reads the whole power log every 3 seconds, which took about 6 seconds of CPU each time on a Mac with a long log. It now checks whether the display is on every 3 seconds while the TV is on, and checks for input twice a second while it's off. Each check takes a few milliseconds.
 

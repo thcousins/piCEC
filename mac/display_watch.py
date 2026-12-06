@@ -5,7 +5,9 @@ It has two modes, and only ever does one cheap check at a time:
   TV on   Every few seconds, ask macOS whether the display is on (powerd holds
           a "Prevent sleep while display is on" assertion exactly while it is).
           When the display has gone to sleep - idle timeout, hot corner, sleep -
-          run `picec off`.
+          run `picec off`. Also read the idle time once a second: when you come
+          back after a pause, ask the Pi once whether the TV is still on (it may
+          have been turned off with its remote) and wake it if not.
   TV off  Twice a second, read how long since the last key press or mouse move
           (HIDIdleTime). As soon as there's any input, run `picec on`.
 
@@ -37,7 +39,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+ON_TICK = 1        # seconds between idle checks while the TV is on
 ON_POLL = 3        # seconds between display checks while the TV is on
+RETURN_IDLE = 5    # a pause this long, then input, counts as coming back
 OFF_POLL = 0.5     # seconds between input checks while the TV is off
 OFF_CHECKS = 2     # display must read asleep this many checks in a row
 WAKE_GRACE = 60    # seconds after `picec on` before the display state counts
@@ -47,6 +51,7 @@ PICEC = "/usr/local/bin/picec"
 CONF_FILE = Path("/usr/local/etc/picec.conf")
 DISPLAY_ON_ASSERTION = "Prevent sleep while display is on"
 IDLE = re.compile(r'"HIDIdleTime" = (\d+)')
+TV_STATE = re.compile(r"tv: (\w+)")
 
 
 def say(msg):
@@ -77,6 +82,18 @@ def idle_seconds():
     return int(m.group(1)) / 1e9 if m else None
 
 
+def tv_state():
+    """What the Pi knows about the TV: "on", "standby", or None."""
+    try:
+        out = subprocess.run([PICEC, "tvstate"], capture_output=True, text=True,
+                             timeout=30, start_new_session=True).stdout
+    except Exception as e:
+        say(f"couldn't ask the Pi about the TV: {e}")
+        return None
+    m = TV_STATE.search(out)
+    return m.group(1) if m else None
+
+
 def conf_value(key, default):
     try:
         for line in CONF_FILE.read_text().splitlines():
@@ -103,10 +120,13 @@ def picec(state):
 class Watcher:
     """The on/off logic, with the checks passed in so it can be tested."""
 
-    def __init__(self, display_on, idle_seconds, send, clock=time.monotonic):
+    def __init__(self, display_on, idle_seconds, send, tv_state=lambda: None,
+                 clock=time.monotonic):
         self.display_on = display_on
         self.idle_seconds = idle_seconds
         self.send = send
+        self.tv_state = tv_state
+        self.next_display_check = 0.0
         self.clock = clock
         self.tv = None          # what we last told the TV: "on" / "off"
         self.grace_until = 0.0
@@ -128,17 +148,29 @@ class Watcher:
     def step(self):
         """One check. Returns how long to wait before the next one."""
         if self.tv == "on":
-            if self.clock() < self.grace_until:
-                return ON_POLL
+            now = self.clock()
+            idle, before = self.idle_seconds(), self.last_idle
+            if idle is not None:
+                self.last_idle = idle
+            if now < self.grace_until:
+                return ON_TICK
+            came_back = (idle is not None and before is not None
+                         and idle < before and before >= RETURN_IDLE)
+            if came_back and self.tv_state() == "standby":
+                self.set_tv("on", f"input after {before:.0f}s idle, TV was in standby")
+                return ON_TICK
+            if now < self.next_display_check:
+                return ON_TICK
+            self.next_display_check = now + ON_POLL
             on = self.display_on()
             if on is None or on:
                 self.asleep_checks = 0
-                return ON_POLL
+                return ON_TICK
             self.asleep_checks += 1
             if self.asleep_checks >= OFF_CHECKS:
                 self.set_tv("off", "display asleep")
                 return OFF_POLL
-            return ON_POLL
+            return ON_TICK
 
         # TV off: wake on any input. Idle time only ever grows until there's
         # input, which resets it to zero.
@@ -147,7 +179,7 @@ class Watcher:
             return OFF_POLL
         if self.last_idle is not None and idle < self.last_idle:
             self.set_tv("on", f"input after {self.last_idle:.0f}s idle")
-            return ON_POLL
+            return ON_TICK
         self.last_idle = idle
         return OFF_POLL
 
@@ -173,7 +205,7 @@ def main():
         if not test:
             picec(state)
 
-    w = Watcher(display_on, idle_seconds, send)
+    w = Watcher(display_on, idle_seconds, send, tv_state)
     on, idle = display_on(), idle_seconds()
     say(f"started; display {'on' if on else 'asleep'}, idle {idle}s")
     if on is False and idle is not None and idle < 10:

@@ -14,6 +14,12 @@ class Mac:
         self.display = True
         self.last_input = 0.0
         self.sent = []
+        self.tv_power = "on"   # what the Pi knows about the TV
+        self.asked = 0
+
+    def ask(self):
+        self.asked += 1
+        return self.tv_power
 
     def idle(self):
         return self.t - self.last_input
@@ -22,7 +28,8 @@ class Mac:
         self.last_input = self.t
 
     def watcher(self, tv):
-        w = dw.Watcher(lambda: self.display, self.idle, self.sent.append, lambda: self.t)
+        w = dw.Watcher(lambda: self.display, self.idle, self.sent.append, self.ask,
+                       clock=lambda: self.t)
         w.tv, w.last_idle = tv, self.idle()
         self.w = w
         return w
@@ -117,11 +124,65 @@ class WatcherTest(unittest.TestCase):
 
     def test_unreadable_display_state_keeps_tv_on(self):
         mac = Mac()
-        w = dw.Watcher(lambda: None, mac.idle, mac.sent.append, lambda: mac.t)
+        w = dw.Watcher(lambda: None, mac.idle, mac.sent.append, clock=lambda: mac.t)
         w.tv = "on"
         mac.w = w
         mac.run(60)
         self.assertEqual(mac.sent, [])
+
+    # --- TV turned off with its remote while the display is on ---
+
+    def test_coming_back_after_remote_standby_wakes_tv(self):
+        mac = Mac()
+        mac.watcher("on")
+        mac.tv_power = "standby"   # TV remote
+        mac.run(60)                # you walk away; display stays on
+        mac.touch()
+        start = mac.t
+        while True:
+            wait = mac.w.step()
+            if mac.sent:
+                break
+            mac.t += wait
+        self.assertEqual(mac.sent, ["on"])
+        self.assertLessEqual(mac.t - start, dw.ON_TICK)
+
+    def test_working_without_pauses_does_not_ask_the_pi(self):
+        mac = Mac()
+        mac.watcher("on")
+        for _ in range(120):       # input every second for 2 minutes
+            mac.touch()
+            mac.run(1)
+        self.assertEqual(mac.asked, 0)
+        self.assertEqual(mac.sent, [])
+
+    def test_coming_back_with_tv_on_asks_once_and_does_nothing(self):
+        mac = Mac()
+        mac.watcher("on")
+        mac.run(30)
+        mac.touch()
+        mac.run(5)
+        self.assertEqual(mac.asked, 1)
+        self.assertEqual(mac.sent, [])
+
+    def test_pi_unreachable_does_nothing(self):
+        mac = Mac()
+        mac.watcher("on")
+        mac.tv_power = None
+        mac.run(30)
+        mac.touch()
+        mac.run(5)
+        self.assertEqual(mac.sent, [])
+
+    def test_short_pause_does_not_count_as_coming_back(self):
+        mac = Mac()
+        mac.watcher("on")
+        mac.tv_power = "standby"
+        mac.touch()
+        mac.run(dw.RETURN_IDLE - 2)
+        mac.touch()
+        mac.run(1)
+        self.assertEqual(mac.asked, 0)
 
 
 if __name__ == "__main__":
