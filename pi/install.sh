@@ -38,7 +38,7 @@ if [ "$EUID" -ne 0 ]; then
     PICEC_USB=${PICEC_USB:-$default}
   fi
   echo
-  exec sudo PICEC_HDMI_PORT="${PICEC_HDMI_PORT:-}" PICEC_USB="${PICEC_USB:-}" bash "$0" "$@"
+  exec sudo PICEC_HDMI_PORT="${PICEC_HDMI_PORT:-}" PICEC_USB="${PICEC_USB:-}" bash "$PWD/install.sh" "$@"  # $PWD: we cd'd into this script's folder above
 fi
 
 CONF=/etc/picec.conf

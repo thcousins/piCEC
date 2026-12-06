@@ -21,7 +21,7 @@ if [ "$EUID" -ne 0 ]; then
     PICEC_PI_HOST=${PICEC_PI_HOST:-tvpi.local}
   fi
   echo "==> Administrator password needed to install the system service"
-  exec sudo PICEC_PI_HOST="${PICEC_PI_HOST:-}" bash "$0" "$@"
+  exec sudo PICEC_PI_HOST="${PICEC_PI_HOST:-}" bash "$PWD/install.sh" "$@"  # $PWD: we cd'd into this script's folder above
 fi
 
 USER_NAME=${SUDO_USER:-$(stat -f %Su /dev/console)}
