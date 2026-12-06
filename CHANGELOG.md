@@ -2,6 +2,15 @@
 
 The Pi's version is shown at the top of its web page, and logged at start-up (`picec log | grep listening`).
 
+## 1.6
+Update **the Mac** only.
+
+- **Mac: the display watcher is now a small compiled Swift program**, `picec-watch`, instead of a Python script. It hears about display sleep straight from macOS (NSWorkspace's "screens did sleep", the approach Hammerspoon's `hs.caffeinate.watcher` uses), instead of reading WindowServer's log through `log stream`. The TV goes to standby the moment the display sleeps.
+- **Mac: lighter while the TV is in standby.** The key-press and mouse check reads the idle time in-process, instead of running `ioreg` twice a second.
+- **Mac: the Pi is noticed as soon as it's plugged in**, via IOKit plug-in notifications, instead of a check every 5 seconds. Also checked again when the Mac wakes from sleep.
+- **Mac: the TV goes to standby when the Mac goes to sleep**, even if the display didn't sleep first.
+- **Mac: runs as a launch agent in your login session**, not a root launch daemon, because macOS only sends display notifications to programs in a login session. The installer removes the old daemon and its Python script. Python is no longer needed on the Mac; the Command Line Tools are, to build the watcher.
+
 ## 1.5
 Update **both the Pi and the Mac**.
 

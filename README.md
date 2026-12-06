@@ -29,6 +29,7 @@ It works with most TVs that support HDMI-CEC, which manufacturers often brand: S
 - **A USB cable from the Pi to the Mac.** The automatic switching uses it; the network is only a backup for the `picec` command. On a Pi Zero, use the port marked **USB**, not PWR, and a cable that carries data, not a charge-only one. This one cable powers the Pi and gives a direct connection that doesn't depend on Wi-Fi. It's best when the Mac stays on, because the Pi restarts whenever the Mac does. Any USB port works: tested on a Mac Studio's rear Thunderbolt ports, and through a dock. USB needs a Pi with a USB device ("OTG") port: Zero, Zero W, Zero 2 W, 4 or 5.
 - The Pi and the Mac on the same network. It's used for setup, and as the backup route if USB isn't connected.
 - On the TV: **CEC switched on**, plus any "auto power on" option for devices.
+- On the Mac: Apple's **Command Line Tools**, to build the display watcher. If you don't have them, the installer says so: run `xcode-select --install`, then the installer again.
 
 ## Quick install
 
@@ -40,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | b
 
 **To update** either machine, run the same command again. Your settings are kept.
 
-Both sides install as services that **start automatically after every reboot**: a systemd service on the Pi, and a launch daemon on the Mac. After a reboot, the Mac reconnects to the Pi as soon as it's plugged in, and asks it whether the TV is on.
+Both sides install as services that **start automatically**: a systemd service on the Pi, and a launch agent on the Mac that starts when you log in. The Mac connects to the Pi as soon as it's plugged in, and asks it whether the TV is on.
 
 ### 1. Raspberry Pi
 
@@ -78,15 +79,15 @@ Both sides install as services that **start automatically after every reboot**: 
 2. When asked, enter your **Mac password**. That's needed to install the system service.
 3. When asked, enter the **Pi's address**. Press Enter for `tvpi.local`, or type its IP address.
 4. It finishes by asking the Pi for the TV's status. If that works, you're done.
-5. **Try it:** turn the display off, for example with a hot corner set to **Put Display to Sleep**. Within about 6 seconds the TV goes to standby. Move the mouse or press a key and it comes back on straight away.
+5. **Try it:** turn the display off, for example with a hot corner set to **Put Display to Sleep**. The TV goes to standby straight away. Move the mouse or press a key and it comes back on straight away.
 
 What gets installed:
 
 | What | Where |
 |---|---|
 | `picec` command | `/usr/local/bin/picec` |
-| Display watcher | `/usr/local/lib/picec/display_watch.py` |
-| System service | `/Library/LaunchDaemons/com.picec.displaywatch.plist` |
+| Display watcher | `/usr/local/lib/picec/picec-watch` |
+| Launch agent | `~/Library/LaunchAgents/com.picec.displaywatch.plist` |
 | Settings | `/usr/local/etc/picec.conf` |
 | Log | `/Library/Logs/piCEC.log` |
 
@@ -149,7 +150,7 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 | `picec on/off` on the Pi does nothing | CEC is enabled on the TV. `picec scan` should list the TV (`0.0.0.0`) and the Pi. If `/dev/cec0` is missing, check the HDMI cable. |
 | TV ignores standby | Some TVs only obey standby once an "active source" has been announced. piCEC does this automatically when `SOURCE_PHYS_ADDR` is set. |
 | TV comes on but on the Pi's input | Set `SOURCE_PHYS_ADDR` to the Mac's port. Try `picec source` to test. |
-| Nothing happens when the display turns off | The log should show `WATCH display asleep - turning TV off`. If not, check the service: `sudo launchctl print system/com.picec.displaywatch \| grep state`. Test detection with `sudo /usr/bin/python3 /usr/local/lib/picec/display_watch.py --test` (stop the service first with `sudo launchctl bootout system/com.picec.displaywatch`, and re-run the installer afterwards). |
+| Nothing happens when the display turns off | The log should show `WATCH display asleep - turning TV off`. If not, check the watcher is running: `launchctl print gui/$(id -u)/com.picec.displaywatch \| grep state`. Test detection with `/usr/local/lib/picec/picec-watch --test` (stop the agent first with `launchctl bootout gui/$(id -u)/com.picec.displaywatch`, and re-run the installer afterwards). |
 | `WATCH` lines, then "Pi unreachable" | Check `PI_URL`. `curl http://tvpi.local:8080/status` from Terminal should answer. |
 | TV doesn't come on after a long time off | Give the Pi a fixed IP, and use it in `PI_URL`. Or use USB, which doesn't depend on the network. |
 | `picec status` says "via network" though the Pi is plugged in by USB | On the Pi, `picec usb` should say it's on. If not, re-run the installer, answer yes to USB, and reboot. Check the cable is in the Pi's **USB** port (not PWR) and carries data: charge-only cables are common. On the Mac, `ioreg -p IOUSB -w0 | grep piCEC` should list the device, and `ls /dev/cu.usbmodem*` its serial port. |
@@ -161,11 +162,11 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 
 ### Why the Mac side works this way
 
-- **It waits to be told, instead of checking.** WindowServer logs "Broadcast: Did Sleep" the moment the display goes to sleep, and the watcher waits on that with `log stream`. The Pi sends "event tv on" / "event tv standby" over USB whenever the TV changes. Nothing runs in between.
-- **Only while the TV is in standby does it check anything:** the time since the last key press or mouse move (`ioreg` `HIDIdleTime`), twice a second. Each check takes a few milliseconds.
-- **It wakes the TV on input, not on macOS's "display on" event.** While the TV is in standby, macOS often turns the display on and straight back off a second later, because it can't find a screen. So for 30 seconds after waking the TV, a display sleep only counts if the display is still asleep at the end.
-- **It owns the USB connection.** Only one program can use it at a time, so `picec` commands from Terminal go through the watcher (via `/tmp/picec.sock`).
-- **It runs as a root launch daemon**, so it starts at boot, before anyone logs in.
+- **It waits to be told, instead of checking.** macOS announces display sleep to every app in your login session (NSWorkspace's "screens did sleep"). This is the same notification [Hammerspoon](https://github.com/Hammerspoon/hammerspoon)'s `hs.caffeinate.watcher` uses. The Pi sends "event tv on" / "event tv standby" over USB whenever the TV changes. Nothing runs in between.
+- **Only while the TV is in standby does it check anything:** the time since the last key press or mouse move (`HIDIdleTime`), twice a second, read in-process. Each check takes microseconds.
+- **It wakes the TV on input, not on macOS's "screens did wake".** While the TV is in standby, macOS often has no screen to wake, or turns the display on and straight back off a second later. So for 30 seconds after waking the TV, a display sleep only counts if the display is still asleep at the end.
+- **It owns the USB connection.** Only one program can use it at a time, so `picec` commands from Terminal go through the watcher (via `/tmp/picec.sock`). It finds the Pi's serial port with IOKit plug-in notifications, so plugging the Pi in is noticed at once.
+- **It runs as a launch agent, as you.** macOS only sends display notifications to programs in a login session, so it starts when you log in, not at boot. It's a small compiled program with no dependencies, built from `mac/picec_watch.swift` when you install.
 - **It can only react to input macOS receives.** If a mouse doesn't wake the Mac's display, it won't wake the TV either. Some Bluetooth mice need a click rather than a move after the display has been asleep.
 
 ## Uninstall
@@ -177,6 +178,10 @@ curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | b
 ```
 
 Both keep their settings file, in case you reinstall.
+
+## Credits
+
+The Mac's display watcher listens for display sleep the way [Hammerspoon](https://github.com/Hammerspoon/hammerspoon)'s `hs.caffeinate.watcher` does (MIT licence). It's written from scratch for piCEC, but Hammerspoon showed the approach.
 
 ## Licence
 
