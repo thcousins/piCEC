@@ -1,12 +1,21 @@
 """piCEC display watcher (Mac): switch the TV to match the Mac's display.
 
-macOS records every display power change in its power log as
-"Display is turned off" / "Display is turned on". This polls that log every
-few seconds and, on a change, runs `picec off` or `picec on`. Only the newest
-event counts, and commands never run in parallel.
+It has two modes, and only ever does one cheap check at a time:
 
-This covers every way the display turns off or on: idle timeout, hot corner,
-full sleep and wake, and unlock tools such as BLEUnlock.
+  TV on   Every few seconds, ask macOS whether the display is on (powerd holds
+          a "Prevent sleep while display is on" assertion exactly while it is).
+          When the display has gone to sleep - idle timeout, hot corner, sleep -
+          run `picec off`.
+  TV off  Twice a second, read how long since the last key press or mouse move
+          (HIDIdleTime). As soon as there's any input, run `picec on`.
+
+Waking on input rather than on macOS's own "display on" matters: while the TV
+is in standby macOS often turns the display on and straight back off again (it
+can't find a screen), so "display on" alone is not a reliable signal.
+
+After `picec on`, a grace period gives the TV time to come up before the
+display state counts again. If the display is still asleep after that, the TV
+goes back to standby and the next input tries again.
 
 Runs as a root launch daemon (see mac/install.sh): macOS's Local Network
 privacy blocks per-user background processes from reaching the Pi, but not root.
@@ -16,7 +25,7 @@ waits for the Pi to be reachable - the Pi may be booting too, e.g. when it's
 powered by the Mac's USB - then makes the TV match the display. Set
 SYNC_AT_START=0 in /usr/local/etc/picec.conf to turn this off.
 
-  --test   print the events it sees, without switching the TV
+  --test   print what it sees and would do, without switching the TV
 """
 import os
 import re
@@ -24,17 +33,20 @@ import shlex
 import signal
 import subprocess
 import sys
-import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
-POLL_SECONDS = 3
+ON_POLL = 3        # seconds between display checks while the TV is on
+OFF_POLL = 0.5     # seconds between input checks while the TV is off
+OFF_CHECKS = 2     # display must read asleep this many checks in a row
+WAKE_GRACE = 60    # seconds after `picec on` before the display state counts
 SYNC_WAIT_SECONDS = 300  # how long to wait for the Pi at start
+COMMAND_LIMIT = 120      # seconds; a command should never take this long
 PICEC = "/usr/local/bin/picec"
 CONF_FILE = Path("/usr/local/etc/picec.conf")
-EVENT = re.compile(r"^(\S+ \S+ \S+)\s+Notification\s+Display is turned (on|off)", re.M)
-TEST = "--test" in sys.argv
+DISPLAY_ON_ASSERTION = "Prevent sleep while display is on"
+IDLE = re.compile(r'"HIDIdleTime" = (\d+)')
 
 
 def say(msg):
@@ -42,16 +54,27 @@ def say(msg):
     print(f"{datetime.now():%Y-%m-%d %H:%M:%S} WATCH {msg}", flush=True)
 
 
-def last_display_event():
-    """Return (timestamp, 'on'|'off') of the newest display event, or None."""
+def display_on():
+    """True if the display is on, False if asleep, None if we couldn't tell."""
     try:
-        out = subprocess.run(["/usr/bin/pmset", "-g", "log"],
-                             capture_output=True, text=True, timeout=30).stdout
+        out = subprocess.run(["/usr/bin/pmset", "-g", "assertions"],
+                             capture_output=True, text=True, timeout=10).stdout
     except Exception as e:
-        say(f"couldn't read pmset log: {e}")
+        say(f"couldn't read power assertions: {e}")
         return None
-    events = EVENT.findall(out)
-    return events[-1] if events else None
+    return DISPLAY_ON_ASSERTION in out
+
+
+def idle_seconds():
+    """Seconds since the last key press or mouse move, or None."""
+    try:
+        out = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4", "-k", "HIDIdleTime"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception as e:
+        say(f"couldn't read idle time: {e}")
+        return None
+    m = IDLE.search(out)
+    return int(m.group(1)) / 1e9 if m else None
 
 
 def conf_value(key, default):
@@ -66,56 +89,113 @@ def conf_value(key, default):
     return default
 
 
-lock = threading.Lock()  # one picec command at a time
-seen = None              # newest display event, shared with the sync thread
-
-
-COMMAND_LIMIT = 120  # seconds; a command should never take this long
-
-
 def picec(state):
     """Run `picec on|off`, but never let it stall the watcher."""
-    with lock:
-        p = subprocess.Popen([PICEC, state], start_new_session=True)
-        try:
-            p.wait(timeout=COMMAND_LIMIT)
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.wait()
-            say(f"picec {state} took over {COMMAND_LIMIT}s - stopped it")
+    p = subprocess.Popen([PICEC, state], start_new_session=True)
+    try:
+        p.wait(timeout=COMMAND_LIMIT)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        say(f"picec {state} took over {COMMAND_LIMIT}s - stopped it")
 
 
-def sync_at_start():
-    """Wait for the Pi, then make the TV match the display's current state."""
+class Watcher:
+    """The on/off logic, with the checks passed in so it can be tested."""
+
+    def __init__(self, display_on, idle_seconds, send, clock=time.monotonic):
+        self.display_on = display_on
+        self.idle_seconds = idle_seconds
+        self.send = send
+        self.clock = clock
+        self.tv = None          # what we last told the TV: "on" / "off"
+        self.grace_until = 0.0
+        self.asleep_checks = 0
+        self.last_idle = None
+
+    def set_tv(self, state, why):
+        say(f"{why} - turning TV {state}")
+        self.send(state)
+        self.tv = state
+        self.asleep_checks = 0
+        if state == "on":
+            self.grace_until = self.clock() + WAKE_GRACE
+        else:
+            # Input before this moment (e.g. moving into a hot corner) mustn't
+            # count as a wake.
+            self.last_idle = self.idle_seconds()
+
+    def step(self):
+        """One check. Returns how long to wait before the next one."""
+        if self.tv == "on":
+            if self.clock() < self.grace_until:
+                return ON_POLL
+            on = self.display_on()
+            if on is None or on:
+                self.asleep_checks = 0
+                return ON_POLL
+            self.asleep_checks += 1
+            if self.asleep_checks >= OFF_CHECKS:
+                self.set_tv("off", "display asleep")
+                return OFF_POLL
+            return ON_POLL
+
+        # TV off: wake on any input. Idle time only ever grows until there's
+        # input, which resets it to zero.
+        idle = self.idle_seconds()
+        if idle is None:
+            return OFF_POLL
+        if self.last_idle is not None and idle < self.last_idle:
+            self.set_tv("on", f"input after {self.last_idle:.0f}s idle")
+            return ON_POLL
+        self.last_idle = idle
+        return OFF_POLL
+
+
+def wait_for_pi():
+    """Wait for the Pi to answer. True if it did."""
     quiet = dict(os.environ, PICEC_QUIET="1")  # don't log each failed attempt
     deadline = time.time() + SYNC_WAIT_SECONDS
     while True:
         r = subprocess.run([PICEC, "status"], env=quiet,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if r.returncode == 0:
-            break
+            return True
         if time.time() > deadline:
-            say(f"sync at start: Pi not reachable after {SYNC_WAIT_SECONDS}s - skipped")
-            return
+            return False
         time.sleep(5)
-    state = seen[1] if seen else "on"  # no record of the display: assume it's on
-    say(f"sync at start: Pi reachable, display is {state} - turning TV {state}")
-    picec(state)
 
 
-# Start from whatever the latest event is now, so we don't act on old history.
-seen = last_display_event()
-say(f"started; latest display event: {seen}")
-if not TEST and conf_value("SYNC_AT_START", "1") == "1":
-    threading.Thread(target=sync_at_start, daemon=True).start()
+def main():
+    test = "--test" in sys.argv
 
-while True:
-    time.sleep(POLL_SECONDS)
-    event = last_display_event()
-    if not event or event == seen:
-        continue
-    seen = event
-    stamp, state = event
-    say(f"display turned {state} at {stamp}")
-    if not TEST:
-        picec(state)  # waits for it to finish before checking again
+    def send(state):
+        if not test:
+            picec(state)
+
+    w = Watcher(display_on, idle_seconds, send)
+    on, idle = display_on(), idle_seconds()
+    say(f"started; display {'on' if on else 'asleep'}, idle {idle}s")
+    if on is False and idle is not None and idle < 10:
+        say(f"warning: display reads as asleep while in use - is the "
+            f"'{DISPLAY_ON_ASSERTION}' assertion missing on this macOS?")
+
+    state = "on" if on is not False else "off"
+    if test:
+        w.tv = state
+        w.last_idle = idle
+    elif conf_value("SYNC_AT_START", "1") == "1":
+        if wait_for_pi():
+            w.set_tv(state, f"sync at start: display is {state}")
+        else:
+            say(f"sync at start: Pi not reachable after {SYNC_WAIT_SECONDS}s - skipped")
+            w.tv, w.last_idle = state, idle
+    else:
+        w.tv, w.last_idle = state, idle
+
+    while True:
+        time.sleep(w.step())
+
+
+if __name__ == "__main__":
+    main()

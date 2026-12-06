@@ -77,7 +77,7 @@ Both sides install as services that **start automatically after every reboot**: 
 2. When asked, enter your **Mac password**. That's needed to install the system service.
 3. When asked, enter the **Pi's address**. Press Enter for `tvpi.local`, or type its IP address.
 4. It finishes by asking the Pi for the TV's status. If that works, you're done.
-5. **Try it:** turn the display off, for example with a hot corner set to **Put Display to Sleep**. Within a few seconds the TV goes to standby. Move the mouse and it comes back on.
+5. **Try it:** turn the display off, for example with a hot corner set to **Put Display to Sleep**. Within about 6 seconds the TV goes to standby. Move the mouse or press a key and it comes back on straight away.
 
 What gets installed:
 
@@ -148,7 +148,7 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 | `picec on/off` on the Pi does nothing | CEC is enabled on the TV. `picec scan` should list the TV (`0.0.0.0`) and the Pi. If `/dev/cec0` is missing, check the HDMI cable. |
 | TV ignores standby | Some TVs only obey standby once an "active source" has been announced. piCEC does this automatically when `SOURCE_PHYS_ADDR` is set. |
 | TV comes on but on the Pi's input | Set `SOURCE_PHYS_ADDR` to the Mac's port. Try `picec source` to test. |
-| Nothing happens when the display turns off | The log should show `WATCH display turned off`. If not, check the service: `sudo launchctl print system/com.picec.displaywatch \| grep state`. Test detection with `/usr/bin/python3 /usr/local/lib/picec/display_watch.py --test`. |
+| Nothing happens when the display turns off | The log should show `WATCH display asleep - turning TV off`. If not, check the service: `sudo launchctl print system/com.picec.displaywatch \| grep state`. Test detection with `/usr/bin/python3 /usr/local/lib/picec/display_watch.py --test`. |
 | `WATCH` lines, then "Pi unreachable" | Check `PI_URL`. `curl http://tvpi.local:8080/status` from Terminal should answer. |
 | TV doesn't come on after a long time off | Give the Pi a fixed IP, and use it in `PI_URL`. Or use USB, which doesn't depend on the network. |
 | `picec status` says "via network" though the Pi is plugged in by USB | On the Pi, `picec usb` should say it's on. If not, re-run the installer, answer yes to USB, and reboot. Check the cable is in the Pi's **USB** port (not PWR) and carries data: charge-only cables are common. On the Mac, `ioreg -p IOUSB -w0 | grep piCEC` should list the device, and `ls /dev/cu.usbmodem*` its serial port. |
@@ -161,9 +161,10 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 
 ### Why the Mac side works this way
 
-- **It reads the power log (`pmset -g log`) instead of using sleep/wake hooks** such as sleepwatcher. Macs often only turn the display off without sleeping, and sleepwatcher's display hooks never fired on the Mac Studio this was developed on.
+- **It only ever does one cheap check, depending on the TV.** While the TV is on, it asks macOS every 3 seconds whether the display is on (`pmset -g assertions`: powerd holds "Prevent sleep while display is on" exactly while it is). While the TV is off, it reads the time since the last key press or mouse move (`ioreg` `HIDIdleTime`) twice a second. Each check takes a few milliseconds. It doesn't use sleep/wake hooks such as sleepwatcher: Macs often only turn the display off without sleeping, and sleepwatcher's display hooks never fired on the Mac Studio this was developed on.
+- **It wakes the TV on input, not on macOS's "display on" event.** While the TV is in standby, macOS often turns the display on and straight back off a second later, because it can't find a screen. Earlier versions acted on the last event, sent "off", and the TV stayed in standby. After a wake, the display state is ignored for 60 seconds while the TV comes up. If the display is still asleep after that, the TV goes back to standby and the next input tries again.
 - **It runs as a root launch daemon.** macOS's *Local Network* privacy setting silently blocks per-user background processes from reaching devices on the network ("No route to host"), and never asks for permission. Root daemons are exempt.
-- **It reacts within about 5–10 seconds**, mostly because macOS writes the display event to its log a few seconds late.
+- **It reacts within half a second to input**, and within about 6 seconds to the display going to sleep.
 
 ## Uninstall
 
