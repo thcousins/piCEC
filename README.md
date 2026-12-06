@@ -12,7 +12,8 @@ Macs don't speak HDMI-CEC, the standard TVs use to switch each other on and off.
  display watcher ──USB (or network)──▶ Raspberry Pi ──HDMI 2──┘
 ```
 
-- **On the Mac**, a small service watches for the display turning off or on: idle timeout, hot corner, sleep and wake, or unlock tools such as BLEUnlock. It tells the Pi, **over USB if the Pi is plugged into the Mac, otherwise over the network**.
+- **On the Mac**, a small service keeps a USB connection open to the Pi. When the display goes to sleep (idle timeout, hot corner, sleep), it tells the Pi to turn the TV off. While the TV is in standby, it wakes it as soon as you press a key or move the mouse.
+- **The Pi tells the Mac** whenever the TV goes on or to standby, including from the TV's own remote, so the Mac always knows.
 - **On the Pi**, a small service turns that into CEC commands:
   - **off:** "Standby"
   - **on:** "Image View On", then "Active Source" for the Mac's HDMI port, so the TV always comes up on the Mac
@@ -25,7 +26,7 @@ It works with most TVs that support HDMI-CEC, which manufacturers often brand: S
 - A Raspberry Pi with HDMI. A **Pi Zero W** is plenty; any Pi with Wi-Fi or Ethernet works.
 - An HDMI cable to a **spare HDMI input** on the TV (mini-HDMI to HDMI for a Pi Zero).
 - **Power for the Pi from anything except the TV.** A TV cuts power to its USB ports in standby, so the Pi couldn't switch it back on.
-- **Recommended: a USB cable from the Pi to the Mac.** On a Pi Zero, use the port marked **USB**, not PWR, and a cable that carries data, not a charge-only one. This one cable powers the Pi and gives a direct connection that doesn't depend on Wi-Fi. It's best when the Mac stays on, because the Pi restarts whenever the Mac does. Any USB port works: tested on a Mac Studio's rear Thunderbolt ports, and through a dock. USB needs a Pi with a USB device ("OTG") port: Zero, Zero W, Zero 2 W, 4 or 5.
+- **A USB cable from the Pi to the Mac.** The automatic switching uses it; the network is only a backup for the `picec` command. On a Pi Zero, use the port marked **USB**, not PWR, and a cable that carries data, not a charge-only one. This one cable powers the Pi and gives a direct connection that doesn't depend on Wi-Fi. It's best when the Mac stays on, because the Pi restarts whenever the Mac does. Any USB port works: tested on a Mac Studio's rear Thunderbolt ports, and through a dock. USB needs a Pi with a USB device ("OTG") port: Zero, Zero W, Zero 2 W, 4 or 5.
 - The Pi and the Mac on the same network. It's used for setup, and as the backup route if USB isn't connected.
 - On the TV: **CEC switched on**, plus any "auto power on" option for devices.
 
@@ -39,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | b
 
 **To update** either machine, run the same command again. Your settings are kept.
 
-Both sides install as services that **start automatically after every reboot**: a systemd service on the Pi, and a launch daemon on the Mac. After a reboot, the Mac waits for the Pi to be reachable, then sets the TV to match the display (see `SYNC_AT_START`).
+Both sides install as services that **start automatically after every reboot**: a systemd service on the Pi, and a launch daemon on the Mac. After a reboot, the Mac reconnects to the Pi as soon as it's plugged in, and asks it whether the TV is on.
 
 ### 1. Raspberry Pi
 
@@ -138,9 +139,8 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 
 | Setting | Meaning |
 |---|---|
-| `USB` | `auto` (default): use USB if the Pi is plugged into this Mac, otherwise the network. `off`: network only. |
-| `PI_URL` | The Pi's network address, e.g. `http://tvpi.local:8080`. A fixed IP is more robust than `.local`. |
-| `SYNC_AT_START` | `1` (default): when the watcher starts, e.g. after a reboot, wait up to 5 minutes for the Pi (which may be booting too), then switch the TV to match the display. `0` to disable. Not in your settings file? It defaults to `1`. |
+| `USB` | `auto` (default): use USB if the Pi is plugged into this Mac. `off`: network only, for the `picec` command. |
+| `PI_URL` | The Pi's network address, e.g. `http://tvpi.local:8080`, used by the `picec` command only if USB isn't available. Set `PI_URL=""` to never use the network. |
 
 ## Troubleshooting
 
@@ -149,24 +149,23 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 | `picec on/off` on the Pi does nothing | CEC is enabled on the TV. `picec scan` should list the TV (`0.0.0.0`) and the Pi. If `/dev/cec0` is missing, check the HDMI cable. |
 | TV ignores standby | Some TVs only obey standby once an "active source" has been announced. piCEC does this automatically when `SOURCE_PHYS_ADDR` is set. |
 | TV comes on but on the Pi's input | Set `SOURCE_PHYS_ADDR` to the Mac's port. Try `picec source` to test. |
-| Nothing happens when the display turns off | The log should show `WATCH display asleep - turning TV off`. If not, check the service: `sudo launchctl print system/com.picec.displaywatch \| grep state`. Test detection with `/usr/bin/python3 /usr/local/lib/picec/display_watch.py --test`. |
+| Nothing happens when the display turns off | The log should show `WATCH display asleep - turning TV off`. If not, check the service: `sudo launchctl print system/com.picec.displaywatch \| grep state`. Test detection with `sudo /usr/bin/python3 /usr/local/lib/picec/display_watch.py --test` (stop the service first with `sudo launchctl bootout system/com.picec.displaywatch`, and re-run the installer afterwards). |
 | `WATCH` lines, then "Pi unreachable" | Check `PI_URL`. `curl http://tvpi.local:8080/status` from Terminal should answer. |
 | TV doesn't come on after a long time off | Give the Pi a fixed IP, and use it in `PI_URL`. Or use USB, which doesn't depend on the network. |
 | `picec status` says "via network" though the Pi is plugged in by USB | On the Pi, `picec usb` should say it's on. If not, re-run the installer, answer yes to USB, and reboot. Check the cable is in the Pi's **USB** port (not PWR) and carries data: charge-only cables are common. On the Mac, `ioreg -p IOUSB -w0 | grep piCEC` should list the device, and `ls /dev/cu.usbmodem*` its serial port. |
-| `usb.py ping` says "USB timed out" (or even `echo hi > /dev/cu.usbmodem…` hangs), though the web page says "USB connected" | macOS's serial port for that USB socket is jammed. This happened with piCEC 1.2: the Pi's service wasn't running, so nothing read the Mac's commands, and macOS waited indefinitely to send them. It can affect one socket but not others, and it can persist after the Pi is replugged. **Fix:** plug the Pi into a different USB port, or leave it unplugged for a while, or restart the Mac. Current versions discard unsent data and time out, so this shouldn't recur. Meanwhile the Mac uses the network automatically. |
+| USB commands time out (or even `echo hi > /dev/cu.usbmodem…` hangs), though the web page says "USB connected" | macOS's serial port for that USB socket is jammed. This happened with piCEC 1.2: the Pi's service wasn't running, so nothing read the Mac's commands, and macOS waited indefinitely to send them. It can affect one socket but not others, and it can persist after the Pi is replugged. **Fix:** plug the Pi into a different USB port, or leave it unplugged for a while, or restart the Mac. Current versions discard unsent data and time out, so this shouldn't recur. Meanwhile the Mac uses the network automatically. |
 | The web page says "Not listening to the TV" | The service couldn't start `cec-ctl --monitor`, which needs the `CAP_NET_ADMIN` permission given in `picec.service`. Re-run the installer to update the service file. Until then, the status only updates from piCEC's own commands. |
 | The Pi log says `g_serial: couldn't find an available UDC` | The boot setting for USB device mode is missing. Re-run the installer (it adds `dtoverlay=dwc2,dr_mode=peripheral` under `[all]` in `/boot/firmware/config.txt`) and reboot. `ls /sys/class/udc` should then list a device. |
 | The TV switches to the Pi's input when the Pi restarts | The installer adds `hdmi_ignore_cec_init=1` to the boot config to stop the Pi announcing itself at boot (reboot to apply), and the service switches the TV back to the computer when it starts. |
-| Each USB attempt seems to take a long time | `picec` tries USB for up to about 17 seconds before falling back to the network. If USB is unusable for a while, set `USB=off` in `/usr/local/etc/picec.conf` to go straight to the network, and delete the line later to turn USB back on. |
 | The Pi was already in USB gadget mode for something else | piCEC adds `dtoverlay=dwc2` and loads `g_serial`. If another gadget (e.g. `g_ether` in `cmdline.txt`) is configured, remove it first, or answer no to USB. |
 
 ### Why the Mac side works this way
 
-- **It only ever does one cheap check, depending on the TV.** While the TV is on, it asks macOS every 3 seconds whether the display is on (`pmset -g assertions`: powerd holds "Prevent sleep while display is on" exactly while it is). While the TV is off, it reads the time since the last key press or mouse move (`ioreg` `HIDIdleTime`) twice a second. Each check takes a few milliseconds. It doesn't use sleep/wake hooks such as sleepwatcher: Macs often only turn the display off without sleeping, and sleepwatcher's display hooks never fired on the Mac Studio this was developed on.
-- **It wakes the TV on input, not on macOS's "display on" event.** While the TV is in standby, macOS often turns the display on and straight back off a second later, because it can't find a screen. Earlier versions acted on the last event, sent "off", and the TV stayed in standby. After a wake, the display state is ignored for 60 seconds while the TV comes up. If the display is still asleep after that, the TV goes back to standby and the next input tries again.
-- **It runs as a root launch daemon.** macOS's *Local Network* privacy setting silently blocks per-user background processes from reaching devices on the network ("No route to host"), and never asks for permission. Root daemons are exempt.
-- **It notices when the TV was turned off with its remote.** While the TV is on, it also reads the idle time once a second. When you come back after a pause of 5 seconds or more, it asks the Pi once (`picec tvstate`) whether the TV is still on. The Pi answers from what it already knows, without contacting the TV, and the Mac wakes the TV if it's in standby.
-- **It reacts within half a second to input** (about a second if the TV was turned off with its remote), and within about 6 seconds to the display going to sleep.
+- **It waits to be told, instead of checking.** WindowServer logs "Broadcast: Did Sleep" the moment the display goes to sleep, and the watcher waits on that with `log stream`. The Pi sends "event tv on" / "event tv standby" over USB whenever the TV changes. Nothing runs in between.
+- **Only while the TV is in standby does it check anything:** the time since the last key press or mouse move (`ioreg` `HIDIdleTime`), twice a second. Each check takes a few milliseconds.
+- **It wakes the TV on input, not on macOS's "display on" event.** While the TV is in standby, macOS often turns the display on and straight back off a second later, because it can't find a screen. So for 30 seconds after waking the TV, a display sleep only counts if the display is still asleep at the end.
+- **It owns the USB connection.** Only one program can use it at a time, so `picec` commands from Terminal go through the watcher (via `/tmp/picec.sock`).
+- **It runs as a root launch daemon**, so it starts at boot, before anyone logs in.
 - **It can only react to input macOS receives.** If a mouse doesn't wake the Mac's display, it won't wake the TV either. Some Bluetooth mice need a click rather than a move after the display has been asleep.
 
 ## Uninstall

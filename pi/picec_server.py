@@ -6,8 +6,9 @@ Listens two ways, both running the same commands:
       /              web page: TV controls, connection status, settings
       GET /on, /off, /status, /source     plain-text API used by the computer
   - USB serial (when the Pi is plugged into the computer as a USB gadget):
-    one command per line ("on", "off", "status", "source", "ping"),
-    answered with one line starting "ok" or "error".
+    one command per line ("on", "off", "status", "source", "tvstate", "ping"),
+    answered with one line starting "ok" or "error". The Pi also sends
+    "event tv on" / "event tv standby" whenever the TV's power changes.
 
 Commands:
   on      CEC "Image View On" (discrete power on), then switch the TV to the
@@ -25,6 +26,7 @@ import json
 import logging
 import os
 import re
+import select
 import shlex
 import socket
 import subprocess
@@ -111,6 +113,7 @@ def tv_event(power=None, input=None, how="", record=True):
     input_changed = bool(input and input != TV["input"])
     if power_changed:
         TV["power"], TV["since"] = power, time.time()
+        usb_notify(f"event tv {power}")
     if input_changed:
         TV["input"] = input
     if power_changed or input_changed:
@@ -399,6 +402,34 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # --- USB serial (gadget mode) -------------------------------------------------
+#
+# The computer sends one command per line and gets one reply line ("ok ..." or
+# "error ..."). The Pi also sends "event tv on" / "event tv standby" by itself
+# whenever the TV's power changes - from piCEC, the TV's remote or its timer -
+# so the computer always knows, without asking.
+
+USB = {"fd": None}
+usb_write_lock = threading.Lock()
+
+
+def usb_write(line):
+    """Send one line to the computer, unless it isn't reading (never block)."""
+    with usb_write_lock:
+        fd = USB["fd"]
+        if fd is None:
+            return
+        try:
+            _, writable, _ = select.select([], [fd], [], 0)
+            if writable:
+                os.write(fd, (line + "\n").encode())
+        except OSError:
+            pass
+
+
+def usb_notify(line):
+    log.info("USB: %s", line)
+    usb_write(line)
+
 
 def serial_loop(dev):
     """Answer one-line commands on the USB gadget serial port."""
@@ -416,6 +447,7 @@ def serial_loop(dev):
         try:
             fd = os.open(dev, os.O_RDWR | os.O_NOCTTY)
             tty.setraw(fd)  # no echo, no line editing
+            USB["fd"] = fd
             log.info("USB serial listening on %s", dev)
             buf = b""
             while True:
@@ -431,11 +463,12 @@ def serial_loop(dev):
                         continue
                     ok, out = run(name, "usb")
                     last = out.splitlines()[-1].strip() if out else ""
-                    os.write(fd, f"{'ok' if ok else 'error'} {last}\n".encode())
+                    usb_write(f"{'ok' if ok else 'error'} {last}")
         except OSError as e:
             log.warning("USB serial error (%s) - retrying in 5s", e)
             time.sleep(5)
         finally:
+            USB["fd"] = None
             if fd is not None:
                 try:
                     os.close(fd)

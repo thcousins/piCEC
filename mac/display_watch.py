@@ -1,57 +1,45 @@
-"""piCEC display watcher (Mac): switch the TV to match the Mac's display.
+"""piCEC watcher (Mac): keep the TV in step with the Mac's display.
 
-It has two modes, and only ever does one cheap check at a time:
+  - It keeps the USB connection to the Pi open. The Pi tells it whenever the
+    TV goes on or to standby ("event tv on" / "event tv standby"), whatever
+    did it: piCEC, the TV's remote, or the TV's own timer.
+  - When the display goes to sleep (idle timeout, hot corner, sleep), macOS's
+    WindowServer logs "Broadcast: Did Sleep". The watcher waits on that with
+    `log stream`, and tells the Pi "off". Nothing runs in between.
+  - While the TV is in standby, it checks twice a second for a key press or
+    mouse move (HIDIdleTime), and on any input tells the Pi "on".
+  - `picec` commands from Terminal reach the Pi through it, over the local
+    socket /tmp/picec.sock: only one program can use the USB connection.
 
-  TV on   Every few seconds, ask macOS whether the display is on (powerd holds
-          a "Prevent sleep while display is on" assertion exactly while it is).
-          When the display has gone to sleep - idle timeout, hot corner, sleep -
-          run `picec off`. Also read the idle time once a second: when you come
-          back after a pause, ask the Pi once whether the TV is still on (it may
-          have been turned off with its remote) and wake it if not.
-  TV off  Twice a second, read how long since the last key press or mouse move
-          (HIDIdleTime). As soon as there's any input, run `picec on`.
+Just after a wake, macOS can turn the display off again because the TV isn't
+up yet. A display sleep within WAKE_GRACE seconds of "on" is only acted on if
+the display is still asleep once the grace period is over.
 
-Waking on input rather than on macOS's own "display on" matters: while the TV
-is in standby macOS often turns the display on and straight back off again (it
-can't find a screen), so "display on" alone is not a reliable signal.
+Runs as a root launch daemon (see mac/install.sh).
 
-After `picec on`, a grace period gives the TV time to come up before the
-display state counts again. If the display is still asleep after that, the TV
-goes back to standby and the next input tries again.
-
-Runs as a root launch daemon (see mac/install.sh): macOS's Local Network
-privacy blocks per-user background processes from reaching the Pi, but not root.
-
-Sync at start: when the watcher starts (after a reboot, or an update), it
-waits for the Pi to be reachable - the Pi may be booting too, e.g. when it's
-powered by the Mac's USB - then makes the TV match the display. Set
-SYNC_AT_START=0 in /usr/local/etc/picec.conf to turn this off.
-
-  --test   print what it sees and would do, without switching the TV
+  --test   print what it sees, without switching the TV
 """
 import os
+import queue
 import re
-import shlex
-import signal
+import select
+import socketserver
 import subprocess
 import sys
+import termios
+import threading
 import time
+import tty
 from datetime import datetime
-from pathlib import Path
 
-ON_TICK = 1        # seconds between idle checks while the TV is on
-ON_POLL = 3        # seconds between display checks while the TV is on
-RETURN_IDLE = 5    # a pause this long, then input, counts as coming back
-OFF_POLL = 0.5     # seconds between input checks while the TV is off
-OFF_CHECKS = 2     # display must read asleep this many checks in a row
-WAKE_GRACE = 60    # seconds after `picec on` before the display state counts
-SYNC_WAIT_SECONDS = 300  # how long to wait for the Pi at start
-COMMAND_LIMIT = 120      # seconds; a command should never take this long
-PICEC = "/usr/local/bin/picec"
-CONF_FILE = Path("/usr/local/etc/picec.conf")
-DISPLAY_ON_ASSERTION = "Prevent sleep while display is on"
+WAKE_GRACE = 30     # seconds after "on" before a display sleep counts
+INPUT_POLL = 0.5    # seconds between input checks while the TV is in standby
+REPLY_TIMEOUT = 20  # seconds to wait for the Pi to answer a command
+SOCKET = os.environ.get("PICEC_SOCKET", "/tmp/picec.sock")
+PRODUCT = "piCEC"   # the Pi's USB device name
 IDLE = re.compile(r'"HIDIdleTime" = (\d+)')
-TV_STATE = re.compile(r"tv: (\w+)")
+DISPLAY_EVENTS = ["/usr/bin/log", "stream", "--style", "compact", "--predicate",
+                  'process == "WindowServer" AND eventMessage CONTAINS "Broadcast: Did"']
 
 
 def say(msg):
@@ -59,174 +47,287 @@ def say(msg):
     print(f"{datetime.now():%Y-%m-%d %H:%M:%S} WATCH {msg}", flush=True)
 
 
-def display_on():
-    """True if the display is on, False if asleep, None if we couldn't tell."""
-    try:
-        out = subprocess.run(["/usr/bin/pmset", "-g", "assertions"],
-                             capture_output=True, text=True, timeout=10).stdout
-    except Exception as e:
-        say(f"couldn't read power assertions: {e}")
-        return None
-    return DISPLAY_ON_ASSERTION in out
-
-
 def idle_seconds():
     """Seconds since the last key press or mouse move, or None."""
     try:
         out = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4", "-k", "HIDIdleTime"],
                              capture_output=True, text=True, timeout=10).stdout
-    except Exception as e:
-        say(f"couldn't read idle time: {e}")
+    except Exception:
         return None
     m = IDLE.search(out)
     return int(m.group(1)) / 1e9 if m else None
 
 
-def tv_state():
-    """What the Pi knows about the TV: "on", "standby", or None."""
+def find_port():
+    """The /dev/cu.* serial port of the USB device named "piCEC", or None.
+
+    In the `ioreg` USB tree a serial port is listed after the USB device it
+    belongs to, so the nearest device line above it is its owner. Only that
+    port is ever opened (opening, say, an Arduino's port resets it).
+    """
     try:
-        out = subprocess.run([PICEC, "tvstate"], capture_output=True, text=True,
-                             timeout=30, start_new_session=True).stdout
-    except Exception as e:
-        say(f"couldn't ask the Pi about the TV: {e}")
+        out = subprocess.run(["/usr/sbin/ioreg", "-r", "-c", "IOUSBHostDevice", "-l", "-w0"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:
         return None
-    m = TV_STATE.search(out)
-    return m.group(1) if m else None
-
-
-def conf_value(key, default):
-    try:
-        for line in CONF_FILE.read_text().splitlines():
-            line = line.strip()
-            if line.startswith(key + "="):
-                parts = shlex.split(line.partition("=")[2], comments=True)
-                return parts[0] if parts else ""
-    except OSError:
-        pass
-    return default
-
-
-def picec(state):
-    """Run `picec on|off`, but never let it stall the watcher."""
-    p = subprocess.Popen([PICEC, state], start_new_session=True)
-    try:
-        p.wait(timeout=COMMAND_LIMIT)
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
-        p.wait()
-        say(f"picec {state} took over {COMMAND_LIMIT}s - stopped it")
+    device = None
+    for line in out.splitlines():
+        m = re.search(r"-o (.+?)@[0-9A-Fa-f]+\s+<class IOUSB(?:Host)?Device\b", line)
+        if m:
+            device = m.group(1).strip()
+            continue
+        m = re.search(r'"IOCalloutDevice" = "([^"]+)"', line)
+        if m and device == PRODUCT:
+            return m.group(1)
+    return None
 
 
 class Watcher:
-    """The on/off logic, with the checks passed in so it can be tested."""
+    """The on/off decisions. `send(command)` returns the Pi's reply line;
+    `later(seconds, fn)` runs fn later. Both are passed in so it can be tested."""
 
-    def __init__(self, display_on, idle_seconds, send, tv_state=lambda: None,
-                 clock=time.monotonic):
-        self.display_on = display_on
-        self.idle_seconds = idle_seconds
+    def __init__(self, send, later, clock=time.monotonic):
         self.send = send
-        self.tv_state = tv_state
-        self.next_display_check = 0.0
+        self.later = later
         self.clock = clock
-        self.tv = None          # what we last told the TV: "on" / "off"
-        self.grace_until = 0.0
-        self.asleep_checks = 0
-        self.last_idle = None
+        self.tv = None              # "on" / "standby", as the Pi reports it
+        self.display = "wake"       # "wake" / "sleep", from WindowServer
+        self.woke_at = float("-inf")
+        self.recheck_pending = False
+        self.standby = threading.Event()  # set while the TV is in standby
+        self.command_lock = threading.Lock()
 
-    def set_tv(self, state, why):
-        say(f"{why} - turning TV {state}")
-        self.send(state)
+    def tv_is(self, state):
+        if state == self.tv:
+            return
         self.tv = state
-        self.asleep_checks = 0
-        if state == "on":
-            self.grace_until = self.clock() + WAKE_GRACE
+        say(f"TV is {state}")
+        if state == "standby":
+            self.standby.set()
         else:
-            # Input before this moment (e.g. moving into a hot corner) mustn't
-            # count as a wake.
-            self.last_idle = self.idle_seconds()
+            self.standby.clear()
 
-    def step(self):
-        """One check. Returns how long to wait before the next one."""
-        if self.tv == "on":
-            now = self.clock()
-            idle, before = self.idle_seconds(), self.last_idle
-            if idle is not None:
-                self.last_idle = idle
-            if now < self.grace_until:
-                return ON_TICK
-            came_back = (idle is not None and before is not None
-                         and idle < before and before >= RETURN_IDLE)
-            if came_back and self.tv_state() == "standby":
-                self.set_tv("on", f"input after {before:.0f}s idle, TV was in standby")
-                return ON_TICK
-            if now < self.next_display_check:
-                return ON_TICK
-            self.next_display_check = now + ON_POLL
-            on = self.display_on()
-            if on is None or on:
-                self.asleep_checks = 0
-                return ON_TICK
-            self.asleep_checks += 1
-            if self.asleep_checks >= OFF_CHECKS:
-                self.set_tv("off", "display asleep")
-                return OFF_POLL
-            return ON_TICK
+    def display_is(self, state):
+        self.display = state
+        if state == "sleep":
+            self.display_slept()
 
-        # TV off: wake on any input. Idle time only ever grows until there's
-        # input, which resets it to zero.
-        idle = self.idle_seconds()
-        if idle is None:
-            return OFF_POLL
-        if self.last_idle is not None and idle < self.last_idle:
-            self.set_tv("on", f"input after {self.last_idle:.0f}s idle")
-            return ON_TICK
-        self.last_idle = idle
-        return OFF_POLL
+    def display_slept(self):
+        left = self.woke_at + WAKE_GRACE - self.clock()
+        if left > 0:
+            if not self.recheck_pending:
+                self.recheck_pending = True
+                self.later(left, self.grace_over)
+            return
+        if self.tv == "standby":
+            return
+        say("display asleep - turning TV off")
+        self.command("off")
+
+    def grace_over(self):
+        self.recheck_pending = False
+        if self.display == "sleep":
+            self.display_slept()
+
+    def input_seen(self, idle_before):
+        if self.tv != "standby":
+            return
+        say(f"input after {idle_before:.0f}s idle - turning TV on")
+        self.command("on")
+
+    def command(self, name):
+        """Send on/off (or anything else) to the Pi; returns its reply line."""
+        with self.command_lock:
+            if name == "on":
+                self.woke_at = self.clock()
+            reply = self.send(name)
+        ok = reply.startswith("ok")
+        if name in ("on", "off"):
+            say(f"piCEC {name}: {'ok (USB)' if ok else reply}")
+            if ok:
+                self.tv_is("on" if name == "on" else "standby")
+        return reply
 
 
-def wait_for_pi():
-    """Wait for the Pi to answer. True if it did."""
-    quiet = dict(os.environ, PICEC_QUIET="1")  # don't log each failed attempt
-    deadline = time.time() + SYNC_WAIT_SECONDS
+class PiLink:
+    """The USB serial connection to the Pi: one command at a time, one reply
+    line each, plus "event ..." lines the Pi sends by itself."""
+
+    def __init__(self, on_event, on_connect):
+        self.on_event = on_event
+        self.on_connect = on_connect
+        self.fd = None
+        self.replies = queue.Queue()
+        self.send_lock = threading.Lock()
+
+    def request(self, command):
+        with self.send_lock:
+            fd = self.fd
+            if fd is None:
+                return "error piCEC USB not connected"
+            while not self.replies.empty():
+                self.replies.get_nowait()
+            try:
+                os.write(fd, (command + "\n").encode())
+            except BlockingIOError:
+                return "error the Pi isn't reading USB"
+            except OSError as e:
+                return f"error USB: {e}"
+            try:
+                return self.replies.get(timeout=REPLY_TIMEOUT) or "error USB disconnected"
+            except queue.Empty:
+                return "error no answer over USB"
+
+    def run(self):
+        announced = False
+        while True:
+            port = find_port()
+            if not port:
+                if not announced:
+                    say("waiting for the Pi on USB")
+                    announced = True
+                time.sleep(5)
+                continue
+            try:
+                fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                termios.tcflush(fd, termios.TCIOFLUSH)  # anything stale
+                tty.setraw(fd, termios.TCSANOW)
+            except (OSError, termios.error) as e:
+                say(f"couldn't open {port}: {e}")
+                time.sleep(5)
+                continue
+            announced = False
+            self.fd = fd
+            say(f"USB connected ({port})")
+            threading.Thread(target=self.on_connect, daemon=True).start()
+            try:
+                self.read_lines(fd, port)
+            except OSError as e:
+                say(f"USB disconnected ({e})")
+            finally:
+                self.fd = None
+                self.replies.put(None)  # wake anyone waiting for a reply
+                try:
+                    # Unsent data would otherwise make close() wait for ever
+                    termios.tcflush(fd, termios.TCIOFLUSH)
+                except termios.error:
+                    pass
+                os.close(fd)
+            time.sleep(5)
+
+    def read_lines(self, fd, port):
+        buf = b""
+        while True:
+            ready, _, _ = select.select([fd], [], [], 60)
+            if not ready:
+                if not os.path.exists(port):
+                    raise OSError("unplugged")
+                continue
+            try:
+                chunk = os.read(fd, 1024)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                raise OSError("closed")
+            buf += chunk
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                line = raw.decode(errors="replace").strip()
+                if line.startswith("event "):
+                    self.on_event(line[6:])
+                elif line:
+                    self.replies.put(line)
+
+
+def display_loop(watcher):
+    """Follow WindowServer's display sleep/wake announcements."""
     while True:
-        r = subprocess.run([PICEC, "status"], env=quiet,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if r.returncode == 0:
-            return True
-        if time.time() > deadline:
-            return False
+        p = subprocess.Popen(DISPLAY_EVENTS, stdout=subprocess.PIPE, text=True)
+        for line in p.stdout:
+            if "Broadcast: Did Sleep" in line:
+                watcher.display_is("sleep")
+            elif "Broadcast: Did Wake" in line:
+                watcher.display_is("wake")
+        say(f"display log stopped (exit {p.wait()}) - restarting")
         time.sleep(5)
+
+
+def input_loop(watcher):
+    """While the TV is in standby, wake it on any key press or mouse move."""
+    while True:
+        watcher.standby.wait()
+        before = idle_seconds()  # input before this moment doesn't count
+        while watcher.tv == "standby":
+            time.sleep(INPUT_POLL)
+            idle = idle_seconds()
+            if idle is None:
+                continue
+            # Idle time only grows until there's input, which resets it.
+            if before is not None and idle < before:
+                watcher.input_seen(before)
+            before = idle
+
+
+class CommandHandler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(5)
+        try:
+            name = self.rfile.readline().decode(errors="replace").strip().lower()
+        except OSError:
+            return
+        if name:
+            reply = self.server.watcher.command(name)
+            self.wfile.write((reply + "\n").encode())
+
+
+def serve_commands(watcher):
+    try:
+        os.unlink(SOCKET)
+    except FileNotFoundError:
+        pass
+    server = socketserver.ThreadingUnixStreamServer(SOCKET, CommandHandler)
+    server.daemon_threads = True
+    server.watcher = watcher
+    os.chmod(SOCKET, 0o666)  # so `picec` works without sudo
+    server.serve_forever()
 
 
 def main():
     test = "--test" in sys.argv
+    holder = {}
 
-    def send(state):
-        if not test:
-            picec(state)
+    def send(command):
+        if test and command in ("on", "off"):
+            return "ok (test: not sent)"
+        return holder["pi"].request(command)
 
-    w = Watcher(display_on, idle_seconds, send, tv_state)
-    on, idle = display_on(), idle_seconds()
-    say(f"started; display {'on' if on else 'asleep'}, idle {idle}s")
-    if on is False and idle is not None and idle < 10:
-        say(f"warning: display reads as asleep while in use - is the "
-            f"'{DISPLAY_ON_ASSERTION}' assertion missing on this macOS?")
+    def later(seconds, fn):
+        t = threading.Timer(seconds, fn)
+        t.daemon = True
+        t.start()
 
-    state = "on" if on is not False else "off"
-    if test:
-        w.tv = state
-        w.last_idle = idle
-    elif conf_value("SYNC_AT_START", "1") == "1":
-        if wait_for_pi():
-            w.set_tv(state, f"sync at start: display is {state}")
+    watcher = Watcher(send, later)
+
+    def on_event(event):
+        if event.startswith("tv "):
+            watcher.tv_is(event[3:])
+
+    def on_connect():
+        reply = holder["pi"].request("tvstate")
+        if reply.startswith("ok tv: "):
+            watcher.tv_is(reply[7:])
         else:
-            say(f"sync at start: Pi not reachable after {SYNC_WAIT_SECONDS}s - skipped")
-            w.tv, w.last_idle = state, idle
-    else:
-        w.tv, w.last_idle = state, idle
+            say(f"couldn't ask the Pi about the TV ({reply}) - update the Pi")
 
-    while True:
-        time.sleep(w.step())
+    holder["pi"] = PiLink(on_event, on_connect)
+    say("started" + (" (test mode: the TV won't be switched)" if test else ""))
+    threading.Thread(target=holder["pi"].run, daemon=True).start()
+    threading.Thread(target=display_loop, args=(watcher,), daemon=True).start()
+    threading.Thread(target=input_loop, args=(watcher,), daemon=True).start()
+    if test:
+        while True:
+            time.sleep(3600)
+    serve_commands(watcher)
 
 
 if __name__ == "__main__":

@@ -1,14 +1,14 @@
 #!/bin/bash
-# piCEC command line (Mac): picec on | off | status | source
+# piCEC command line (Mac): picec on | off | status | source | tvstate
 #
 # Asks the Pi to switch the TV over HDMI-CEC. Reaches the Pi over:
-#   1. USB     - if the Pi is plugged into this Mac (USB gadget mode)
-#   2. network - PI_URL, if USB isn't available
+#   1. USB     - through the piCEC watcher, which keeps the USB connection open
+#   2. network - PI_URL, if set and USB isn't available
 CONF=/usr/local/etc/picec.conf
 PI_URL="http://tvpi.local:8080"
 USB=auto
 LOG=/Library/Logs/piCEC.log
-USB_HELPER=/usr/local/lib/picec/usb.py
+SOCKET=${PICEC_SOCKET:-/tmp/picec.sock}
 # shellcheck disable=SC1090
 [ -f "$CONF" ] && source "$CONF"
 
@@ -16,45 +16,41 @@ log() {
   local line
   line="$(date '+%Y-%m-%d %H:%M:%S') $*"
   [ -t 1 ] && echo "$line"   # show it when run from Terminal
-  [ -n "${PICEC_QUIET:-}" ] && return 0   # e.g. repeated checks while the Pi boots
   { echo "$line" >> "$LOG"; } 2>/dev/null || true
 }
 
 cmd=${1:-}
 case "$cmd" in
-  on)            retries=6 ;;  # covers the Mac's network coming back after a full sleep
-  off)           retries=2 ;;
-  status|source|tvstate) retries=1 ;;
+  on|off|status|source|tvstate) ;;
   *)
-    echo "usage: picec on | off | status | source"
+    echo "usage: picec on | off | status | source | tvstate"
     echo "  on/off   switch the TV on (and to this Mac's input) or to standby"
     echo "  status   ask the TV whether it's on or in standby, and show the route used"
     echo "  source   switch the TV to this Mac's input"
+    echo "  tvstate  what the Pi knows about the TV, without asking the TV"
     echo "Settings: $CONF   Log: $LOG"
     exit 2 ;;
 esac
 
-# 1. USB
-if [ "$USB" != "off" ] && [ -x /usr/bin/python3 ] && [ -f "$USB_HELPER" ]; then
-  out=$(/usr/bin/python3 "$USB_HELPER" "$cmd" 12)
-  rc=$?
-  if [ $rc -eq 0 ]; then
-    case $cmd in
-      status)  echo "${out#ok } (via USB)" ;;
-      tvstate) echo "${out#ok }" ;;   # asked often by the watcher: not logged
-      *)       log "piCEC $cmd: ok (USB)" ;;
-    esac
-    exit 0
-  elif [ $rc -eq 1 ]; then
-    [ "$cmd" = tvstate ] || log "piCEC $cmd: Pi reported an error over USB ($out)"
-    [ "$cmd" = status ] && echo "$out"
-    exit 1   # the Pi was reached - the network would give the same answer
-  fi
-  # rc 3: no USB device or no answer -> try the network
+# 1. USB, through the watcher (it logs on/off itself)
+if [ "$USB" != "off" ] && [ -S "$SOCKET" ]; then
+  out=$(printf '%s\n' "$cmd" | /usr/bin/nc -U "$SOCKET" 2>/dev/null)
+  case $out in
+    ok*)
+      case $cmd in
+        status)  echo "${out#ok } (via USB)" ;;
+        tvstate) echo "${out#ok }" ;;
+        *)       [ -t 1 ] && echo "ok (via USB)" ;;
+      esac
+      exit 0 ;;
+    *USB*|"") ;;   # the watcher can't reach the Pi over USB: try the network
+    *) echo "$out"; exit 1 ;;   # the Pi answered with an error
+  esac
 fi
 
 # 2. Network
 if [ -n "$PI_URL" ]; then
+  case $cmd in on) retries=6 ;; off) retries=2 ;; *) retries=1 ;; esac
   if out=$(curl -fsS --max-time 20 --retry "$retries" --retry-delay 2 --retry-all-errors \
                 "$PI_URL/$cmd" 2>&1); then
     case $cmd in
@@ -65,7 +61,9 @@ if [ -n "$PI_URL" ]; then
     exit 0
   fi
   log "piCEC $cmd: Pi unreachable over USB and network ($(echo "$out" | tail -1))"
+  echo "Pi unreachable over USB and network"
+  exit 1
 fi
 
-[ "$cmd" = status ] && echo "Pi unreachable over USB and network"
+echo "Pi unreachable over USB (and no PI_URL set for the network)"
 exit 1

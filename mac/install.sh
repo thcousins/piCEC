@@ -48,7 +48,7 @@ fi
 echo "==> Installing files"
 mkdir -p "$LIB" /usr/local/bin /usr/local/etc
 install -m 755 -o root -g wheel display_watch.py "$LIB/display_watch.py"
-install -m 755 -o root -g wheel usb.py "$LIB/usb.py"
+rm -f "$LIB/usb.py"   # before 1.5: the watcher now owns the USB connection
 install -m 755 -o root -g wheel picec /usr/local/bin/picec
 touch "$LOG"
 chmod 666 "$LOG"   # so `picec` run from Terminal can log too
@@ -60,14 +60,11 @@ if [ ! -f "$CONF" ]; then
   host=${host:-tvpi.local}
   cat > "$CONF" <<EOF
 # piCEC settings (Mac side). Changes take effect immediately.
-# USB is tried first if the Pi is plugged into this Mac (USB=off to disable),
-# then the network:
+# USB is used if the Pi is plugged into this Mac (USB=off to disable). The
+# network (PI_URL) is only a backup for the picec command; PI_URL="" for none.
 USB=auto
 PI_URL="http://${host}:8080"
 LOG="$LOG"
-# When the watcher starts (e.g. after a reboot), wait for the Pi, then make
-# the TV match the display. 0 to disable.
-SYNC_AT_START=1
 EOF
   echo "Saved $CONF"
 fi
@@ -104,7 +101,9 @@ launchctl bootstrap system "$PLIST"
 
 echo
 echo "TV status via the Pi:"
-/usr/local/bin/picec status || echo "(couldn't reach the Pi - check PI_URL in $CONF)"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S /tmp/picec.sock ] && break; sleep 1; done
+sleep 1   # time to connect to the Pi over USB
+/usr/local/bin/picec status || echo "(couldn't reach the Pi - is it plugged in by USB?)"
 echo
 echo "Done. Turn the display off (e.g. a hot corner) and the TV should follow."
 echo "Watch it happen:  tail -f $LOG"

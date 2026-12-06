@@ -3,10 +3,15 @@
 The Pi's version is shown at the top of its web page, and logged at start-up (`picec log | grep listening`).
 
 ## 1.5
-- **Waking after the TV's remote:** if the TV was turned off with its remote while the Mac's display stayed on, nothing used to wake it again. Now, when you come back to the Mac after a pause of 5 seconds or more, the Mac asks the Pi whether the TV is still on, and wakes it if not. **Update the Pi as well as the Mac** for this.
-- **Pi:** new `tvstate` command, answered from what the Pi knows about the TV, without any CEC traffic. It isn't shown in Recent activity.
-- **Mac:** the TV now wakes reliably, as soon as you press a key or move the mouse. The watcher used to act on the last display event in macOS's power log. While the TV was in standby, macOS often logged "display on" then "off" a second later (it couldn't find a screen), so the watcher sent "off" and the TV stayed in standby until you tried again.
-- **Mac:** much lighter. The watcher no longer reads the whole power log every 3 seconds, which took about 6 seconds of CPU each time on a Mac with a long log. It now checks whether the display is on every 3 seconds while the TV is on, and checks for input twice a second while it's off. Each check takes a few milliseconds.
+Update **both the Pi and the Mac**.
+
+- **The Pi tells the Mac when the TV changes.** It sends `event tv on` / `event tv standby` over USB whenever the TV's power changes: from piCEC, the TV's remote, or its own timer. New `tvstate` command answers from what the Pi already knows, without contacting the TV.
+- **Mac: a new watcher that waits to be told instead of checking.** It keeps the USB connection open, waits for macOS's "display did sleep" announcement (via `log stream`), and then turns the TV off. While the TV is in standby, it wakes it as soon as you press a key or move the mouse. Nothing runs while the TV is on.
+- **Fixed:** the TV sometimes didn't wake. While the TV was in standby, macOS often turned the display on and straight back off a second later. The old watcher acted on the last event, so it sent "off".
+- **Fixed:** after the TV was turned off with its remote, nothing woke it again.
+- **Fixed:** the old watcher read the whole power log every 3 seconds, about 6 seconds of CPU each time on a Mac with a long log.
+- **Mac:** the automatic switching now needs the USB connection. `picec` commands from Terminal go through the watcher, and only use the network (`PI_URL`) if USB isn't available. `SYNC_AT_START` and `usb.py` are gone.
+- **Installers:** fixed running them as `bash mac/install.sh` (they re-ran themselves under sudo by a path that no longer existed).
 
 ## 1.4
 - **Pi:** tracks the TV's state by listening, instead of asking. It follows piCEC's own commands plus messages the TV sends by itself: `STANDBY` when it goes off, the remote's power-on, and `SET_STREAM_PATH` / `ROUTING_CHANGE` when its input changes. A TV answering "on" never overrides a known standby.

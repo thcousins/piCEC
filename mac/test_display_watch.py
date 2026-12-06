@@ -1,4 +1,4 @@
-"""Tests for the display watcher's on/off logic.  python3 mac/test_display_watch.py"""
+"""Tests for the watcher's on/off decisions.  python3 mac/test_display_watch.py"""
 import unittest
 
 import display_watch as dw
@@ -6,183 +6,101 @@ import display_watch as dw
 dw.say = lambda msg: None  # keep test output quiet
 
 
-class Mac:
-    """A pretend Mac: a clock, the display state, and input."""
+class Rig:
+    """A pretend Pi and clock around a Watcher."""
 
-    def __init__(self):
+    def __init__(self, tv="on", reply="ok"):
         self.t = 0.0
-        self.display = True
-        self.last_input = 0.0
         self.sent = []
-        self.tv_power = "on"   # what the Pi knows about the TV
-        self.asked = 0
+        self.reply = reply
+        self.timers = []
+        self.w = dw.Watcher(self.send, self.later, clock=lambda: self.t)
+        self.w.tv_is(tv)
 
-    def ask(self):
-        self.asked += 1
-        return self.tv_power
+    def send(self, command):
+        self.sent.append(command)
+        return self.reply
 
-    def idle(self):
-        return self.t - self.last_input
+    def later(self, seconds, fn):
+        self.timers.append((self.t + seconds, fn))
 
-    def touch(self):
-        self.last_input = self.t
-
-    def watcher(self, tv):
-        w = dw.Watcher(lambda: self.display, self.idle, self.sent.append, self.ask,
-                       clock=lambda: self.t)
-        w.tv, w.last_idle = tv, self.idle()
-        self.w = w
-        return w
-
-    def run(self, seconds):
-        end = self.t + seconds
-        while self.t < end:
-            self.t += self.w.step()
+    def wait(self, seconds):
+        self.t += seconds
+        due = [t for t in self.timers if t[0] <= self.t]
+        self.timers = [t for t in self.timers if t[0] > self.t]
+        for _, fn in due:
+            fn()
 
 
 class WatcherTest(unittest.TestCase):
     def test_display_sleep_turns_tv_off(self):
-        mac = Mac()
-        mac.watcher("on")
-        mac.run(30)
-        self.assertEqual(mac.sent, [])
-        mac.display = False
-        mac.run(10)
-        self.assertEqual(mac.sent, ["off"])
+        r = Rig()
+        r.w.display_is("sleep")
+        self.assertEqual(r.sent, ["off"])
+        self.assertEqual(r.w.tv, "standby")
+        self.assertTrue(r.w.standby.is_set())
 
-    def test_brief_asleep_reading_is_ignored(self):
-        mac = Mac()
-        w = mac.watcher("on")
-        mac.display = False
-        mac.t += w.step()
-        mac.display = True
-        mac.run(30)
-        self.assertEqual(mac.sent, [])
+    def test_display_sleep_with_tv_already_in_standby_does_nothing(self):
+        r = Rig(tv="standby")
+        r.w.display_is("sleep")
+        self.assertEqual(r.sent, [])
 
-    def test_input_wakes_tv_within_a_second(self):
-        mac = Mac()
-        mac.watcher("off")
-        mac.display = False
-        mac.run(600)
-        self.assertEqual(mac.sent, [])
-        mac.touch()
-        start = mac.t
-        while True:
-            wait = mac.w.step()   # the check happens now, at mac.t
-            if mac.sent:
-                break
-            mac.t += wait
-        self.assertEqual(mac.sent, ["on"])
-        self.assertLessEqual(mac.t - start, dw.OFF_POLL)
+    def test_input_in_standby_turns_tv_on(self):
+        r = Rig(tv="standby")
+        r.w.input_seen(120)
+        self.assertEqual(r.sent, ["on"])
+        self.assertEqual(r.w.tv, "on")
+        self.assertFalse(r.w.standby.is_set())
 
-    def test_wake_flicker_from_log_still_wakes_tv(self):
+    def test_input_with_tv_on_does_nothing(self):
+        r = Rig()
+        r.w.input_seen(120)
+        self.assertEqual(r.sent, [])
+
+    def test_remote_standby_then_input_wakes_tv(self):
+        r = Rig()
+        r.w.tv_is("standby")       # the Pi: TV turned off with its remote
+        r.w.input_seen(30)
+        self.assertEqual(r.sent, ["on"])
+
+    def test_wake_flicker_does_not_turn_tv_back_off(self):
         # 6 Dec 13:01:26 in the power log: input, display on, then straight
-        # back off because the TV is in standby. The old watcher sent "off".
-        mac = Mac()
-        mac.watcher("off")
-        mac.display = False
-        mac.run(120)
-        mac.touch()
-        mac.display = True
-        mac.run(0.5)
-        mac.display = False   # macOS gives up: no screen
-        mac.run(5)
-        self.assertEqual(mac.sent, ["on"])
-        mac.display = True    # TV comes up, the Mac finds it
-        mac.run(120)
-        self.assertEqual(mac.sent, ["on"])
+        # back off because the TV is still in standby.
+        r = Rig(tv="standby")
+        r.w.input_seen(120)
+        r.w.display_is("wake")
+        r.wait(1)
+        r.w.display_is("sleep")
+        r.wait(3)
+        r.w.display_is("wake")     # the TV comes up and the Mac finds it
+        r.wait(dw.WAKE_GRACE)
+        self.assertEqual(r.sent, ["on"])
 
-    def test_no_off_during_wake_grace(self):
-        mac = Mac()
-        mac.watcher("off")
-        mac.display = False
-        mac.run(10)
-        mac.touch()
-        mac.run(dw.WAKE_GRACE - 5)   # display still reads asleep throughout
-        self.assertEqual(mac.sent, ["on"])
+    def test_display_still_asleep_after_grace_turns_tv_off(self):
+        r = Rig(tv="standby")
+        r.w.input_seen(120)
+        r.wait(1)
+        r.w.display_is("sleep")
+        r.w.display_is("sleep")    # a second announcement: still one recheck
+        r.wait(dw.WAKE_GRACE)
+        self.assertEqual(r.sent, ["on", "off"])
 
-    def test_failed_wake_gives_up_and_next_input_retries(self):
-        mac = Mac()
-        mac.watcher("off")
-        mac.display = False
-        mac.run(10)
-        mac.touch()
-        mac.run(dw.WAKE_GRACE + 10)  # display never came on
-        self.assertEqual(mac.sent, ["on", "off"])
-        mac.touch()
-        mac.run(1)
-        self.assertEqual(mac.sent, ["on", "off", "on"])
+    def test_failed_on_keeps_watching_for_input(self):
+        r = Rig(tv="standby", reply="error no answer over USB")
+        r.w.input_seen(120)
+        self.assertEqual(r.w.tv, "standby")
+        r.w.input_seen(3)
+        self.assertEqual(r.sent, ["on", "on"])
 
-    def test_hot_corner_movement_does_not_wake(self):
-        # Mouse moves into the hot corner, then stops; the display sleeps.
-        mac = Mac()
-        mac.watcher("on")
-        mac.touch()
-        mac.display = False
-        mac.run(30)
-        self.assertEqual(mac.sent, ["off"])
+    def test_failed_off_leaves_tv_on(self):
+        r = Rig(reply="error piCEC USB not connected")
+        r.w.display_is("sleep")
+        self.assertEqual(r.w.tv, "on")
 
-    def test_unreadable_display_state_keeps_tv_on(self):
-        mac = Mac()
-        w = dw.Watcher(lambda: None, mac.idle, mac.sent.append, clock=lambda: mac.t)
-        w.tv = "on"
-        mac.w = w
-        mac.run(60)
-        self.assertEqual(mac.sent, [])
-
-    # --- TV turned off with its remote while the display is on ---
-
-    def test_coming_back_after_remote_standby_wakes_tv(self):
-        mac = Mac()
-        mac.watcher("on")
-        mac.tv_power = "standby"   # TV remote
-        mac.run(60)                # you walk away; display stays on
-        mac.touch()
-        start = mac.t
-        while True:
-            wait = mac.w.step()
-            if mac.sent:
-                break
-            mac.t += wait
-        self.assertEqual(mac.sent, ["on"])
-        self.assertLessEqual(mac.t - start, dw.ON_TICK)
-
-    def test_working_without_pauses_does_not_ask_the_pi(self):
-        mac = Mac()
-        mac.watcher("on")
-        for _ in range(120):       # input every second for 2 minutes
-            mac.touch()
-            mac.run(1)
-        self.assertEqual(mac.asked, 0)
-        self.assertEqual(mac.sent, [])
-
-    def test_coming_back_with_tv_on_asks_once_and_does_nothing(self):
-        mac = Mac()
-        mac.watcher("on")
-        mac.run(30)
-        mac.touch()
-        mac.run(5)
-        self.assertEqual(mac.asked, 1)
-        self.assertEqual(mac.sent, [])
-
-    def test_pi_unreachable_does_nothing(self):
-        mac = Mac()
-        mac.watcher("on")
-        mac.tv_power = None
-        mac.run(30)
-        mac.touch()
-        mac.run(5)
-        self.assertEqual(mac.sent, [])
-
-    def test_short_pause_does_not_count_as_coming_back(self):
-        mac = Mac()
-        mac.watcher("on")
-        mac.tv_power = "standby"
-        mac.touch()
-        mac.run(dw.RETURN_IDLE - 2)
-        mac.touch()
-        mac.run(1)
-        self.assertEqual(mac.asked, 0)
+    def test_other_commands_pass_through_without_changing_state(self):
+        r = Rig(reply="ok pwr-state: on (0x00)")
+        self.assertEqual(r.w.command("status"), "ok pwr-state: on (0x00)")
+        self.assertEqual(r.w.tv, "on")
 
 
 if __name__ == "__main__":
