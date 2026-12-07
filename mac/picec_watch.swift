@@ -66,6 +66,20 @@ func idleSeconds() -> Double? {
     return nil
 }
 
+/// Every "time since the last input" counter macOS keeps, by name. Each one
+/// only grows until there's input, which resets it to 0. HIDIdleTime alone
+/// can miss mouse moves while the display is asleep (notably Bluetooth mice),
+/// so the window server's own mouse-move counter is read as well.
+func inputCounters() -> [(String, Double)] {
+    var counters: [(String, Double)] = []
+    if let idle = idleSeconds() { counters.append(("keyboard/mouse", idle)) }
+    // Hardware events only: the session state also counts cursor moves that
+    // macOS makes itself, e.g. when the TV disconnects.
+    counters.append(("mouse move", CGEventSource.secondsSinceLastEventType(.hidSystemState,
+                                                                          eventType: .mouseMoved)))
+    return counters
+}
+
 func sendLine(_ fd: Int32, _ text: String) -> Int {
     let bytes = Array((text + "\n").utf8)
     return bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) } == bytes.count ? 0 : -1
@@ -249,7 +263,7 @@ final class Watcher {
     private var wokeAt = Date.distantPast
     private var recheck: DispatchWorkItem?
     private var inputTimer: DispatchSourceTimer?
-    private var lastIdle: Double?
+    private var lastCounters: [String: Double] = [:]
     private var turningOn = false
 
     init(pi: PiLink) { self.pi = pi }
@@ -296,7 +310,7 @@ final class Watcher {
     // move. Idle time only grows until there's input, which resets it.
     private func watchInput() {
         guard inputTimer == nil else { return }
-        lastIdle = idleSeconds()  // input before this moment doesn't count
+        lastCounters = Dictionary(uniqueKeysWithValues: inputCounters())  // input before now doesn't count
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + inputPoll, repeating: inputPoll, leeway: .milliseconds(100))
         timer.setEventHandler { [weak self] in self?.checkInput() }
@@ -310,10 +324,12 @@ final class Watcher {
     }
 
     private func checkInput() {
-        guard let idle = idleSeconds() else { return }
-        defer { lastIdle = idle }
-        guard let before = lastIdle, idle < before, !turningOn, pi.connected || testMode else { return }
-        say("input after \(Int(before))s idle - turning TV on")
+        let now = inputCounters()
+        defer { lastCounters = Dictionary(uniqueKeysWithValues: now) }
+        guard let (name, before) = now.compactMap({ name, value in
+            lastCounters[name].flatMap { value < $0 ? (name, $0) : nil }
+        }).first, !turningOn, pi.connected || testMode else { return }
+        say("input (\(name)) after \(Int(before))s idle - turning TV on")
         turningOn = true
         command("on") { [weak self] _ in self?.turningOn = false }
     }
