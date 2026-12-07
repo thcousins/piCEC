@@ -39,7 +39,7 @@ Install the Pi first, then the Mac. Both use the same command: it works out whic
 curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash
 ```
 
-**To update** either machine, run the same command again. Your settings are kept.
+**To update** either machine, run the same command again. Your settings are kept. On a Mac with piCEC 1.5 or earlier, it replaces the old Python watcher and its system service by itself.
 
 Both sides install as services that **start automatically**: a systemd service on the Pi, and a launch agent on the Mac that starts when you log in. The Mac connects to the Pi as soon as it's plugged in, and asks it whether the TV is on.
 
@@ -150,8 +150,9 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 | TV ignores standby | Some TVs only obey standby once an "active source" has been announced. piCEC does this automatically when `SOURCE_PHYS_ADDR` is set. |
 | TV comes on but on the Pi's input | Set `SOURCE_PHYS_ADDR` to the Mac's port. Try `picec source` to test. |
 | Nothing happens when the display turns off | The log should show `WATCH display asleep - turning TV off`. If not, check the watcher is running: `launchctl print gui/$(id -u)/com.picec.displaywatch \| grep state`. Test detection with `/usr/local/lib/picec/picec-watch --test` (stop the agent first with `launchctl bootout gui/$(id -u)/com.picec.displaywatch`, and re-run the installer afterwards). |
-| `WATCH` lines, then "Pi unreachable" | Check `PI_URL`. `curl http://tvpi.local:8080/status` from Terminal should answer. |
-| TV doesn't come on after a long time off | Give the Pi a fixed IP, and use it in `PI_URL`. Or use USB, which doesn't depend on the network. |
+| `WATCH` lines, then `error piCEC USB not connected` | The watcher only uses USB. Check the log for `USB connected`, and see the "via network" row below. |
+| Nothing in the log after updating the Mac | The watcher may not have started. Start it yourself (no `sudo`): `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.picec.displaywatch.plist`. It also starts by itself when you next log in. |
+| The TV wakes on a key press or click, but not a mouse move | The log says which input woke the TV, e.g. `input (mouse move)`. If moves never show up, macOS isn't receiving them while the display is asleep. This happens with some Bluetooth mice, and no software can see them. |
 | `picec status` says "via network" though the Pi is plugged in by USB | On the Pi, `picec usb` should say it's on. If not, re-run the installer, answer yes to USB, and reboot. Check the cable is in the Pi's **USB** port (not PWR) and carries data: charge-only cables are common. On the Mac, `ioreg -p IOUSB -w0 | grep piCEC` should list the device, and `ls /dev/cu.usbmodem*` its serial port. |
 | USB commands time out (or even `echo hi > /dev/cu.usbmodem…` hangs), though the web page says "USB connected" | macOS's serial port for that USB socket is jammed. This happened with piCEC 1.2: the Pi's service wasn't running, so nothing read the Mac's commands, and macOS waited indefinitely to send them. It can affect one socket but not others, and it can persist after the Pi is replugged. **Fix:** plug the Pi into a different USB port, or leave it unplugged for a while, or restart the Mac. Current versions discard unsent data and time out, so this shouldn't recur. Meanwhile the Mac uses the network automatically. |
 | The web page says "Not listening to the TV" | The service couldn't start `cec-ctl --monitor`, which needs the `CAP_NET_ADMIN` permission given in `picec.service`. Re-run the installer to update the service file. Until then, the status only updates from piCEC's own commands. |
