@@ -1,0 +1,70 @@
+# Builds the Mac display watcher (mac/picec_watch.swift) on GitHub's Macs, so
+# people installing piCEC don't need Apple's Command Line Tools.
+#
+# The result is one universal program (Apple Silicon + Intel), published as a
+# release named after the source it was built from: watch-<first 12 characters
+# of the SHA-256 of mac/picec_watch.swift>. mac/install.sh works out the same
+# name from the copy it's installing, so it only ever downloads a program built
+# from exactly that source. If there isn't one, it compiles it instead.
+name: Mac watcher
+
+on:
+  push:
+    paths:
+      - mac/picec_watch.swift
+      - .github/workflows/mac-watcher.yml
+  pull_request:
+    paths:
+      - mac/picec_watch.swift
+      - .github/workflows/mac-watcher.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to publish the release
+
+concurrency:
+  group: mac-watcher-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (Apple Silicon + Intel, macOS 12 or later)
+        run: |
+          mkdir -p build
+          for arch in arm64 x86_64; do
+            xcrun swiftc -O -target "$arch-apple-macos12" -o "build/picec-watch-$arch" mac/picec_watch.swift
+          done
+          lipo -create -output build/picec-watch build/picec-watch-arm64 build/picec-watch-x86_64
+          codesign --force --sign - build/picec-watch   # ad-hoc: needed to run on Apple Silicon
+          lipo -archs build/picec-watch
+
+      - name: Smoke test (starts, and answers on its socket)
+        run: |
+          sock="$RUNNER_TEMP/picec.sock"
+          PICEC_SOCKET="$sock" build/picec-watch --test > "$RUNNER_TEMP/watch.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 20); do [ -S "$sock" ] && break; sleep 0.5; done
+          reply=$(printf 'tvstate\n' | nc -U "$sock" || true)
+          kill "$pid" || true
+          cat "$RUNNER_TEMP/watch.log"
+          echo "socket reply: $reply"
+          grep -q "WATCH started" "$RUNNER_TEMP/watch.log"
+          [ "$reply" = "error piCEC USB not connected" ]
+
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="watch-$(shasum -a 256 mac/picec_watch.swift | cut -c1-12)"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag already published"
+            exit 0
+          fi
+          gh release create "$tag" build/picec-watch \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Mac watcher $tag" \
+            --notes "The piCEC Mac display watcher, built from mac/picec_watch.swift at $GITHUB_SHA (universal: Apple Silicon and Intel, macOS 12 or later). mac/install.sh downloads it automatically."

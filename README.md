@@ -29,7 +29,7 @@ It works with most TVs that support HDMI-CEC, which manufacturers often brand: S
 - **A USB cable from the Pi to the Mac.** The automatic switching uses it; the network is only a backup for the `picec` command. On a Pi Zero, use the port marked **USB**, not PWR, and a cable that carries data, not a charge-only one. This one cable powers the Pi and gives a direct connection that doesn't depend on Wi-Fi. It's best when the Mac stays on, because the Pi restarts whenever the Mac does. Any USB port works: tested on a Mac Studio's rear Thunderbolt ports, and through a dock. USB needs a Pi with a USB device ("OTG") port: Zero, Zero W, Zero 2 W, 4 or 5.
 - The Pi and the Mac on the same network. It's used for setup, and as the backup route if USB isn't connected.
 - On the TV: **CEC switched on**, plus any "auto power on" option for devices.
-- On the Mac: Apple's **Command Line Tools**, to build the display watcher. If you don't have them, the installer says so: run `xcode-select --install`, then the installer again.
+- A Mac running macOS 12 (Monterey) or later.
 
 ## Quick install
 
@@ -76,10 +76,9 @@ Both sides install as services that **start automatically**: a systemd service o
    ```bash
    curl -fsSL https://raw.githubusercontent.com/thcousins/piCEC/main/install.sh | bash
    ```
-2. When asked, enter your **Mac password**. That's needed to install the system service.
-3. When asked, enter the **Pi's address**. Press Enter for `tvpi.local`, or type its IP address.
-4. It finishes by asking the Pi for the TV's status. If that works, you're done.
-5. **Try it:** turn the display off, for example with a hot corner set to **Put Display to Sleep**. The TV goes to standby straight away. Move the mouse or press a key and it comes back on straight away.
+2. When asked, enter your **Mac password**. That's the only question.
+3. It finishes by asking the Pi for the TV's status. If that works, you're done.
+4. **Try it:** turn the display off, for example with a hot corner set to **Put Display to Sleep**. The TV goes to standby straight away. Move the mouse or press a key and it comes back on straight away.
 
 What gets installed:
 
@@ -141,7 +140,7 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 | Setting | Meaning |
 |---|---|
 | `USB` | `auto` (default): use USB if the Pi is plugged into this Mac. `off`: network only, for the `picec` command. |
-| `PI_URL` | The Pi's network address, e.g. `http://tvpi.local:8080`, used by the `picec` command only if USB isn't available. Set `PI_URL=""` to never use the network. |
+| `PI_URL` | The Pi's network address, used by the `picec` command only if USB isn't available. Defaults to `http://tvpi.local:8080`: change it if your Pi has another hostname. Set `PI_URL=""` to never use the network. |
 
 ## Troubleshooting
 
@@ -166,7 +165,7 @@ The page has no login: anyone on your network can use it. To turn it off, set `W
 - **Only while the TV is in standby does it check anything:** the time since the last key press or mouse move (`HIDIdleTime`), twice a second, read in-process. Each check takes microseconds.
 - **It wakes the TV on input, not on macOS's "screens did wake".** While the TV is in standby, macOS often has no screen to wake, or turns the display on and straight back off a second later. So for 30 seconds after waking the TV, a display sleep only counts if the display is still asleep at the end.
 - **It owns the USB connection.** Only one program can use it at a time, so `picec` commands from Terminal go through the watcher (via `/tmp/picec.sock`). It finds the Pi's serial port with IOKit plug-in notifications, so plugging the Pi in is noticed at once.
-- **It runs as a launch agent, as you.** macOS only sends display notifications to programs in a login session, so it starts when you log in, not at boot. It's a small compiled program with no dependencies, built from `mac/picec_watch.swift` when you install.
+- **It runs as a launch agent, as you.** macOS only sends display notifications to programs in a login session, so it starts when you log in, not at boot. It's a small compiled program with no dependencies, built from `mac/picec_watch.swift`. GitHub builds it for every change (for Apple Silicon and Intel) and publishes it as a release named after the exact source, `watch-<hash>`. The installer downloads the one matching the copy it's installing. If there isn't one, it builds it on your Mac instead, which needs Apple's Command Line Tools (`xcode-select --install`).
 - **It can only react to input macOS receives.** If a mouse doesn't wake the Mac's display, it won't wake the TV either. Some Bluetooth mice need a click rather than a move after the display has been asleep.
 
 ## Uninstall

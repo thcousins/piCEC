@@ -9,7 +9,9 @@ Update **the Mac** only.
 - **Mac: lighter while the TV is in standby.** The key-press and mouse check reads the idle time in-process, instead of running `ioreg` twice a second.
 - **Mac: the Pi is noticed as soon as it's plugged in**, via IOKit plug-in notifications, instead of a check every 5 seconds. Also checked again when the Mac wakes from sleep.
 - **Mac: the TV goes to standby when the Mac goes to sleep**, even if the display didn't sleep first.
-- **Mac: runs as a launch agent in your login session**, not a root launch daemon, because macOS only sends display notifications to programs in a login session. The installer removes the old daemon and its Python script. Python is no longer needed on the Mac; the Command Line Tools are, to build the watcher.
+- **Mac: runs as a launch agent in your login session**, not a root launch daemon, because macOS only sends display notifications to programs in a login session. The installer removes the old daemon and its Python script. Python is no longer needed on the Mac.
+- **Mac: nothing to install first.** GitHub builds the watcher (Apple Silicon and Intel) and the installer downloads it. Only if there's no ready-built one does it compile it, which needs the Command Line Tools.
+- **Mac installer: no questions** apart from your password. It no longer asks for the Pi's address: the watcher finds the Pi over USB, and the network address (`PI_URL`, default `tvpi.local`) is only a backup for the `picec` command. Set `PICEC_PI_HOST` before installing, or edit `/usr/local/etc/picec.conf`, if your Pi has another hostname.
 
 ## 1.5
 Update **both the Pi and the Mac**.
