@@ -58,6 +58,9 @@ for old in local.tv.displaywatch "$LABEL"; do
   fi
 done
 rm -f "$LIB/display_watch.py" "$LIB/usb.py"
+# The old daemon's socket belongs to root, so the watcher (running as you)
+# couldn't replace it. It recreates it when it starts.
+rm -f /tmp/picec.sock
 
 echo "==> Installing files"
 mkdir -p "$LIB" /usr/local/bin /usr/local/etc
