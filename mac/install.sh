@@ -107,9 +107,22 @@ cat > "$PLIST" <<EOF
 EOF
 chown "$USER_NAME" "$PLIST"
 chmod 644 "$PLIST"
+# Stop the running watcher, and wait until it has gone: starting the new one
+# while launchd is still unloading the old one fails ("Input/output error").
 launchctl bootout "gui/$USER_ID/$LABEL" 2>/dev/null || true
-if ! launchctl bootstrap "gui/$USER_ID" "$PLIST" 2>/dev/null; then
-  echo "(The watcher starts when $USER_NAME next logs in to the desktop.)"
+for _ in $(seq 20); do
+  launchctl print "gui/$USER_ID/$LABEL" >/dev/null 2>&1 || break
+  sleep 0.5
+done
+started=0
+for _ in 1 2 3; do
+  if err=$(launchctl bootstrap "gui/$USER_ID" "$PLIST" 2>&1); then started=1; break; fi
+  sleep 2
+done
+if [ "$started" = 0 ]; then
+  echo "!! Couldn't start the display watcher: $err" >&2
+  echo "   Try, as $USER_NAME (no sudo):  launchctl bootstrap gui/$USER_ID $PLIST" >&2
+  echo "   It also starts by itself the next time $USER_NAME logs in." >&2
 fi
 
 echo
